@@ -45,6 +45,25 @@ def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_last_conversation_is_per_character_and_survives_pending_question():
+    store = Store()
+    store.put(report())
+    store.put(report("43"))
+    answer = dict(question="Where?", answer="North", received=10, expires=15)
+    store.put_lifecycle("42", dict(correspondence=answer))
+    store.put_lifecycle("42", {})
+    store.put_lifecycle("42", dict(correspondence=dict(question="How far?")))
+    store.put_lifecycle("43", {})
+    first = store.read("42")["lifecycle"]
+    assert first["last_conversation"] == answer
+    assert first["correspondence"]["question"] == "How far?"
+    assert "last_conversation" not in store.read("43")["lifecycle"]
+    newer = dict(answer, received=12, answer="20 yards")
+    store.put_lifecycle("42", dict(correspondence=newer))
+    store.put_lifecycle("42", dict(correspondence=answer))
+    assert store.read("42")["lifecycle"]["last_conversation"] == newer
+
+
 def test_local_search_report_retains_viewpoint_and_observed_outcome():
     waypoint = {
         "target": "Scout",
@@ -592,8 +611,12 @@ def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, m
             }
         )
     )
+    (tmp_path / "abilities.json").write_text(
+        json.dumps({"Shield Rank 1": "boots.png", "Untrusted": "../outside.png"})
+    )
     monkeypatch.setenv("WOWSWARM_DASHBOARD_ICON_DIR", str(tmp_path))
     app = Dashboard()
+    assert app.ability_icons == {"Shield Rank 1": "boots.png"}
     assert app.icon_manifest == {"123": "boots.png", "124": "fake.png", "125": "missing.png"}
 
     async def scenario():
@@ -612,7 +635,14 @@ def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, m
             assert b"Cache-Control: private, max-age=86400" in head
             assert content == png
 
-            for path in ("/api/item-icons/124", "/api/item-icons/126", "/api/item-icons/999"):
+            for path in (
+                "/api/item-icons/124",
+                "/api/item-icons/126",
+                "/api/item-icons/999",
+                "/api/ability-icons/Untrusted",
+                "/api/ability-icons/boots.png",
+                "/api/ability-icons/Shield%20Rank%202",
+            ):
                 reader, writer = await asyncio.open_connection("127.0.0.1", port)
                 writer.write(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
                 await writer.drain()

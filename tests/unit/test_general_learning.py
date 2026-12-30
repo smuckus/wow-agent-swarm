@@ -475,15 +475,15 @@ def test_full_bags_and_broken_gear_recall_contacts_without_granting_interaction(
     junk = dict(name="Pelt", count=2, quality="poor", guid="0x01", sell_price=5)
     s["inventory"] = [
         junk,
-        dict(junk, category="Quest"),
-        dict(junk, inventory_type=2),
-        dict(junk, sell_price=0),
+        dict(junk, guid="0x02", category="Quest"),
+        dict(junk, guid="0x03", inventory_type=2),
+        dict(junk, guid="0x04", sell_price=0),
     ]
     result = service_context(s, sightings)
     assert [r["target"] for r in result["sell"]["last_seen_targets"]] == ["shop"]
     assert result["repair"]["last_seen_targets"][0]["target"] == "smith"
-    assert result["poor_quality_stacks"] == [
-        dict(item="Pelt", count=2, stack="0x01", copper_each=5)
+    assert result["sale_stacks"] == [
+        dict(item="Pelt", count=2, stack=guid, copper_each=5) for guid in ("0x01", "0x02", "0x03")
     ]
     assert service_context(s, {})["repair"] == {"search_for": "repairer"}
     s["nearby"] = [
@@ -549,7 +549,7 @@ def test_broken_equipment_without_money_shows_possible_income_with_room_in_bags(
     info = service_context(s, {})
     assert "0 copper" in info["repair_cost"]
     assert "sell" in info and "free_space" not in info
-    assert info["poor_quality_stacks"][0]["stack"] == "0xf"
+    assert info["sale_stacks"][0]["stack"] == "0xf"
     s["character"]["money"] = 40
     assert set(service_context(s, {})) == {"repair"}
 
@@ -590,7 +590,7 @@ def test_broken_equipment_does_not_keep_recommending_unfunded_repairs():
     s["inventory"] = [dict(legs, quality="poor", sell_price=1, count=1, name="Pants")]
     info = service_context(s, {})
     assert "repair" not in info and "sell" not in info
-    assert not info["poor_quality_stacks"]
+    assert not info["sale_stacks"]
     del legs["base_repair_copper"]
     assert "repair" in service_context(s, {})
 
@@ -1056,13 +1056,15 @@ def test_transfer_to_another_spawn_and_a_route_without_blocking_escape(tmp_path)
         )
     unit = s["nearby"][0]
     unit["guid"] = "0xbb"
-    assert survival.route(route)
+    assert survival.route(route) is None
+    assert survival.assess_route(s, "loot", route)["cost"] > 0
+    assert survival.assess_route(s, "fight", route, "0xbb") == {"cost": 0, "threats": []}
     assert survival.check_target(s, "fight", dict(target="0xbb"))
-    assert not survival.route(route, escaping=True)
     s["character"]["in_combat"] = True
     assert not survival.route(route)
     s["character"]["in_combat"] = False
     unit["name"] = "Wolf"
+    assert survival.assess_route(s, "loot", route)["cost"] == 0
     assert not survival.route(route)
     assert not survival.check_target(s, "fight", dict(target="0xbb"))
     h.db.close()
@@ -1334,3 +1336,328 @@ def test_imported_training_survives_expired_raw_rows(tmp_path, monkeypatch):
         assert new.db.execute("SELECT count(*) FROM transitions").fetchone() == (2,)
         assert new.model.predict("action:rare", {}) == before
         new.db.close()
+
+
+def test_opening_equipment_survives_breakage_and_restart(tmp_path):
+    state, history = store(tmp_path)
+    state["equipment"] = [
+        dict(
+            name="Vest",
+            guid="0x11",
+            entry=12,
+            slot=4,
+            slot_name="chest",
+            resistances=[12],
+            stat_bonuses=[(7, 1)],
+            durability=1,
+            max_durability=30,
+        )
+    ]
+    history.start("pull", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(state))
+    state["character"].update(in_combat=True)
+    history.end("pull", "skill_interrupted")
+    state["character"].update(in_combat=False, alive=False, health=0)
+    state["equipment"][0].update(broken=True, durability=0)
+    history.follow(state)
+    history.db.close()
+    _, restored = store(tmp_path)
+    (sample,) = restored.model.private["combat:commit"]
+    assert sample.inputs["gear_armor"] == 12
+    assert sample.inputs["gear_stamina"] == 1
+    assert sample.outcomes["death"] == 1
+    restored.db.close()
+
+
+def test_route_comparison_prices_detours_before_choosing_loot(tmp_path):
+    from wowswarm.evaluation.local_tasks import LocalQuestPlanner
+    from wowswarm.evaluation.survival import SurvivalPolicy
+    from wowswarm.runtime.encounters import EncounterRecorder
+    from wowswarm.runtime.skill_effects import STARTER_EFFECTS
+
+    s, h = store(tmp_path)
+    survival = SurvivalPolicy(h.player, EncounterRecorder(tmp_path), lambda *a, **kw: None)
+    survival.predictions = PredictivePolicy(h, "active")
+    s.update(quests={}, quest_log={})
+    boar = s["nearby"][0]
+    boar.update(position=dict(x=20, y=30, z=0), distance=36)
+    chest = dict(name="Chest", type="gameobject", gameobject_type=3, lootable=True, distance=45)
+    s["nearby"].extend(
+        [
+            dict(chest, guid="0x01", position=dict(x=45, y=0, z=0)),
+            dict(chest, guid="0x02", position=dict(x=-45, y=0, z=0)),
+        ]
+    )
+    for _ in range(8):
+        h.model.learn(
+            Example("combat:commit", features(s, target="0xaa"), dict(death=1), opponent="boar")
+        )
+    planner = LocalQuestPlanner(sustained=True)
+
+    def choose():
+        return planner.choose(
+            s,
+            [],
+            {},
+            lambda name: STARTER_EFFECTS.get(name, ()),
+            h.model,
+            assess_route=survival.assess_route,
+        )
+
+    async def route(dest):
+        return [(0, 0, 0), (20, 30, 0), dest] if dest[0] > 0 else [(0, 0, 0), dest]
+
+    assert choose() == (None, [])
+    asyncio.run(planner.preview_moves(SimpleNamespace(walkable_route=route)))
+    chosen, rows = choose()
+    assert chosen.skill == "loot" and chosen.inputs["target"] == "0x02"
+    assert rows[0]["route_exposure"]["cost"] == 0
+    assert rows[1]["route_exposure"]["incidental"] == ["0xaa"]
+    assert rows[1]["score"] < rows[0]["score"]
+    assert not h.db.execute("select count(*) from decisions").fetchone()[0]
+    # A new observation after I/O can make this exact detour the better choice.
+    assert choose() == (None, [])
+    asyncio.run(planner.preview_moves(SimpleNamespace(walkable_route=route)))
+    boar.update(position=dict(x=-22, y=0, z=0), distance=22)
+    assert choose()[0].inputs["target"] == "0x01"
+    h.db.close()
+
+
+def test_intended_pull_only_exempts_one_guid_and_search_prices_the_same_risk(tmp_path):
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active", rng=random.Random(0))
+    boar = s["nearby"][0]
+    twin = dict(boar, guid="0xbb", position=dict(x=26, y=0, z=0), distance=26)
+    s["nearby"].append(twin)
+    direct = [(0, 0, 0), (30, 0, 0)]
+    clear = [(0, 0, 0), (-30, 0, 0)]
+    assert policy.route_exposure(s, direct, intended="0xaa") == dict(cost=0, threats=["0xbb"])
+    for _ in range(8):
+        h.model.learn(
+            Example("combat:commit", features(s, target="0xaa"), dict(death=1), opponent="boar")
+        )
+    assert policy.route_exposure(s, direct, intended="0xaa")["cost"] > 0
+    assert (
+        policy.routes("search", s, [(direct[-1], direct, 1, 1), (clear[-1], clear, 0.9, 1)])
+        == clear[-1]
+    )
+    h.db.close()
+
+
+def test_exposed_only_job_competes_with_reachable_bearings(tmp_path):
+    from wowswarm.evaluation.local_tasks import LocalQuestPlanner
+    from wowswarm.evaluation.survival import SurvivalPolicy
+    from wowswarm.runtime.encounters import EncounterRecorder
+    from wowswarm.runtime.skill_effects import STARTER_EFFECTS
+
+    s, h = store(tmp_path)
+    survival = SurvivalPolicy(h.player, EncounterRecorder(tmp_path), lambda *a, **kw: None)
+    survival.predictions = PredictivePolicy(h, "active")
+    s.update(quests={}, quest_log={})
+    s["nearby"].append(
+        dict(
+            name="Chest",
+            type="gameobject",
+            gameobject_type=3,
+            lootable=True,
+            guid="0x02",
+            distance=45,
+            position=dict(x=45, y=0, z=0),
+        )
+    )
+    for _ in range(8):
+        h.model.learn(
+            Example("combat:commit", features(s, target="0xaa"), dict(death=1), opponent="boar")
+        )
+    planner = LocalQuestPlanner(sustained=True)
+
+    async def route(dest, **kw):
+        return [(0, 0, 0), dest]
+
+    async def project(*point, **kw):
+        return point if abs(point[1]) < 1 else None
+
+    player = SimpleNamespace(walkable_route=route, project_walkable=project)
+    for _ in range(4):
+        chosen, rows = planner.choose(
+            s,
+            [],
+            {},
+            lambda name: STARTER_EFFECTS.get(name, ()),
+            h.model,
+            assess_route=survival.assess_route,
+            require_routes=True,
+        )
+        if chosen:
+            break
+        asyncio.run(planner.preview_moves(player))
+    assert chosen and chosen.skill == "move_by_bearing" and chosen.inputs["heading"] == "S"
+    assert not planner.paths.pending and not planner.probe_request
+    assert rows[0]["route_exposure"] == dict(path="navmesh", incidental=[], cost=0)
+    assert any(r["steps"][0]["action"] == "loot" and r["route_exposure"]["cost"] > 0 for r in rows)
+    h.db.close()
+
+
+def test_no_path_requires_both_failed_dispatch_and_fresh_preview(tmp_path):
+    from wowswarm.evaluation.local_tasks import LocalQuestPlanner
+    from wowswarm.runtime.skill_effects import STARTER_EFFECTS
+
+    s, h = store(tmp_path)
+    s.update(quests={}, quest_log={})
+    s["nearby"][0].update(static_faction_reaction="neutral")
+    planner = LocalQuestPlanner(sustained=True)
+    policy = PredictivePolicy(h, "active")
+
+    def risk(snapshot, skill, points, intended):
+        return policy.route_exposure(snapshot, points, intended=intended)
+
+    async def project(*point, **kw):
+        return point
+
+    async def choose(recent, status):
+        async def route(end, **kw):
+            if end == (20, 0, 0):
+                if status == "timeout":
+                    raise TimeoutError
+                if status == "blocked":
+                    return None
+            return [(0, 0, 0), end]
+
+        for _ in range(4):
+            op, rows = planner.choose(
+                s,
+                [],
+                {},
+                lambda skill: STARTER_EFFECTS.get(skill, ()),
+                h.model,
+                recent=recent,
+                require_routes=True,
+                assess_route=risk,
+            )
+            if op:
+                return op, rows
+            await planner.preview_moves(
+                SimpleNamespace(walkable_route=route, project_walkable=project)
+            )
+        pytest.fail("route checks did not converge")
+
+    failure = dict(
+        action="fight", args=dict(target="0xaa"), position=[0, 0], result="blocked", no_path=True
+    )
+    assert asyncio.run(choose([], "blocked"))[0].skill == "fight"
+    op, rows = asyncio.run(choose([failure], "blocked"))
+    assert op.skill == "move_by_bearing"
+    assert all(row["steps"][0]["action"] != "fight" for row in rows)
+    assert asyncio.run(choose([failure], "timeout"))[0].skill == "fight"
+    assert asyncio.run(choose([failure], "open"))[0].skill == "fight"
+    h.db.close()
+
+
+def test_comparable_encounters_fill_the_prior_before_distant_fights_can_dilute_it():
+    model = OutcomeModel()
+    for _ in range(100):
+        model.learn(
+            Example(
+                "combat:commit", dict(target_delta=-3), dict(death=0, work=1), opponent="rodent"
+            )
+        )
+    model.learn(Example("combat:commit", dict(target_delta=7), dict(death=1), opponent="wolf"))
+    model.learn(
+        Example("combat:commit", dict(target_delta=7), dict(death=0, work=1), opponent="bear")
+    )
+    est = model.predict("combat:commit", dict(target_delta=7), opponent="crawler")
+    # A shared pool of about one observation, with missing labels left out.
+    assert est.pooled_support["death"] == pytest.approx(1, abs=0.001)
+    assert est.adjusted("death") == pytest.approx(0.25, abs=0.001)
+    assert est.adjusted("work") == pytest.approx(0.25, abs=0.001)
+    assert est.adjusted("missing", 0.4) == 0.4
+    model.learn(
+        Example("combat:commit", dict(target_delta=7), dict(death=0, work=1), opponent="crawler")
+    )
+    direct = model.predict("combat:commit", dict(target_delta=7), opponent="crawler")
+    assert direct.pooled_support["death"] == pytest.approx(0.5, abs=0.001)
+    assert direct.adjusted("death") == pytest.approx(0.25 / 3, abs=0.001)
+    assert direct.adjusted("work") == pytest.approx(1.25 / 3, abs=0.001)
+
+
+def test_small_incidental_loss_changes_direction_without_vetoing_a_pull(tmp_path):
+    from wowswarm.evaluation.local_navigation import EXPLORATION_GROUND_SEARCH, CandidatePaths
+    from wowswarm.evaluation.quest_skills import scout_endpoint
+    from wowswarm.evaluation.starter_tactics import uncertainty, value
+    from wowswarm.runtime.commitment import contact_inputs, forecast
+    from wowswarm.runtime.task_planner import Candidate, Fact, Operator
+
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active")
+    x = features(s, target="0xaa")
+    history = contact_inputs(x, s)
+
+    def assess(snapshot, skill, points, intended):
+        return policy.route_exposure(snapshot, points, intended=intended)
+
+    origin = (0, 0, 0)
+    paths = {}
+    plans = []
+    for heading, point in [("N", (30, 0, 0)), ("S", (-30, 0, 0))]:
+        op = Operator("move_by_bearing", dict(heading=heading, yards=30), frozenset(), frozenset())
+        plans.append(Candidate(Fact("discovered"), (op,), 0))
+        paths[scout_endpoint(origin, heading, 30), EXPLORATION_GROUND_SEARCH] = [origin, point]
+
+    def rank():
+        return CandidatePaths().compare(s, plans, {}, origin, assess, paths)
+
+    assert rank()[0][0] == plans[0]
+    h.model.learn(
+        Example("combat:commit", history, dict(health_change=-0.25, death=0), opponent="wolf")
+    )
+    est = forecast(h.model, s, "0xaa", x)
+    loss = -value(est, reserve=True)
+    assert 0 < loss < uncertainty(est)
+    ranked, details = rank()
+    assert ranked[0] == plans[1]
+    assert details[id(plans[0].steps[0])]["cost"] == round(loss, 4)
+    assert policy.preview_approach(s, "fight", "0xaa", "balanced") == "proceed"
+    for _ in range(5):
+        h.model.learn(
+            Example("combat:commit", history, dict(death=0, xp=50, work=1), opponent="boar")
+        )
+    assert rank()[0][0] == plans[0]
+    assert policy.preview_approach(s, "fight", "0xaa", "balanced") == "proceed"
+    h.db.close()
+
+
+def test_quest_effort_counts_only_dispatched_work_and_resets_on_credit(tmp_path, monkeypatch):
+    from wowswarm.runtime.objective_outcomes import quest_forecast
+
+    state, history = store(tmp_path)
+    state.update(
+        quest_log={1: {}, 2: {}}, quests={1: dict(quest_level=2, max_level_money_reward=40)}
+    )
+    now = [0]
+    monkeypatch.setattr("wowswarm.runtime.transitions.time.monotonic", lambda: now[0])
+
+    def act(name, args, seconds):
+        history.start("a", None, "skill:" + name, "1", args, deepcopy(state))
+        now[0] += seconds
+        history.end("a", "skill_completed")
+
+    act("explore_for", dict(quest=1, target="Boar"), 30)
+    act("rest", {}, 40)
+    assert history.model.quest_seconds == {1: 30}
+    history.db.close()
+    now[0] += 600
+    history = Transitions(tmp_path / "memory.sqlite", history.player, "me")
+    assert quest_forecast(history.model, state, 1, "explore_for")["active_seconds"] == 30
+    assert "quest:reward" not in history.model.private
+    history.quest_intent = ("skill:fight", dict(target="0xaa"), (1,))
+    history.player.events = lambda *a, **kw: [
+        dict(kind="quest_kill", quest_id=1, creature_id=2, guid=170)
+    ]
+    act("fight", dict(target="0xaa"), 20)
+    assert history.model.quest_seconds == {}
+    history.player.events = lambda *a, **kw: [
+        dict(kind="quest_rewarded", quest_id=1, experience_reward=85)
+    ]
+    act("turn_in", dict(quest=1), 2)
+    sample = history.model.private["quest:reward"][-1]
+    assert sample.inputs == dict(quest_level=2, quest_delta=-1, max_level_money_reward=40)
+    assert sample.outcomes == dict(xp=85)

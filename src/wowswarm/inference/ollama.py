@@ -9,7 +9,11 @@ from collections.abc import Callable
 
 import httpx
 
+from . import broker_client
 from .backend import InferenceError, InferenceUnavailable, ModelReply, OpenAICompatibleBackend
+
+# Switching context sizes between consecutive calls forces an Ollama runner reload.
+FLEET_CONTEXT = 32768
 
 
 class TimedOllamaBackend(OpenAICompatibleBackend):
@@ -46,7 +50,9 @@ class TimedOllamaBackend(OpenAICompatibleBackend):
         try:
             async with (
                 asyncio.timeout(self.settings.timeout),
-                httpx.AsyncClient(follow_redirects=True) as client,
+                httpx.AsyncClient(
+                    follow_redirects=True, transport=broker_client.transport.get()
+                ) as client,
                 client.stream(
                     "POST", self.url, headers=self._headers(), json=native, timeout=None
                 ) as response,

@@ -696,7 +696,7 @@ def test_known_target_keeps_partial_sighting_then_rechecks_and_chases_a_moving_u
         assert calls == [20, 20, 30, 38]
         nearby.clear()
         assert (await skill.approach_known_target(ctx)).status == "needs_replan"
-        assert "scout" not in sightings
+        assert "scout" in sightings
 
     asyncio.run(scenario())
 
@@ -1110,3 +1110,67 @@ def test_combined_dialog_dispatches_only_current_unique_entries():
     state["dialog"]["choice_item_rewards"][0]["name"] = "Boots"
     assert choose("Boots").status == "needs_replan"
     action.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["inventory_full", "didnt_kill"])
+def test_slot_failure_does_not_hide_other_slots_or_money(failure):
+    async def scenario():
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "loot":
+                return dict(
+                    result="opened", items=[dict(slot=0, item=12), dict(slot=1, item=14)], gold=2
+                )
+            if name == "loot_item" and args == (0,):
+                return dict(result="failed", reason=failure)
+            return dict(result="collected" if name == "loot_money" else "stored")
+
+        ctx = SimpleNamespace(
+            snapshot=lambda **_: dict(
+                nearby=[
+                    dict(
+                        name="Crate",
+                        guid="01",
+                        distance=1,
+                        position=position(0),
+                        type="gameobject",
+                        gameobject_type=3,
+                    )
+                ]
+            ),
+            inputs=dict(target="Crate"),
+            action=action,
+        )
+        r = await QuestSkills({}).loot(ctx)
+        assert r.status == "progress" and failure in r.reason
+        assert calls[-3:] == [("loot_item", (1,)), ("loot_money", ()), ("release_loot", ())]
+
+    asyncio.run(scenario())
+
+
+def test_discard_refuses_changed_stack_even_if_identically_named():
+    from wowswarm.evaluation.scenario_skills import ScenarioSkills
+
+    async def scenario():
+        calls = []
+
+        async def action(*args):
+            calls.append(args)
+            return dict(result="destroyed")
+
+        ctx = SimpleNamespace(
+            snapshot=lambda: dict(inventory=[dict(guid="0xB", count=2, name="Scrap")]),
+            inputs=dict(item="0xA", count=2),
+            action=action,
+        )
+        assert (await ScenarioSkills.discard(None, ctx)).status == "needs_replan"
+        ctx.inputs.update(item="0xB", count=1)
+        assert (await ScenarioSkills.discard(None, ctx)).status == "needs_replan"
+        assert not calls
+        ctx.inputs.update(count=2)
+        assert (await ScenarioSkills.discard(None, ctx)).status == "done"
+        assert calls == [("destroy_item", 11, 2)]
+
+    asyncio.run(scenario())

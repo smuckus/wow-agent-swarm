@@ -35,7 +35,7 @@ def entity_targets(action, snapshot, choices):
             eligible = alive and kind == "creature" and unit.get("npc_flags") != 0
         else:
             eligible = alive and kind in {"creature", "gameobject", "player"}
-        if eligible and (action in {"fight", "engage", "cast", "use"} or name in allowed):
+        if eligible and (action in {"fight", "engage", "cast", "use", "loot"} or name in allowed):
             yield unit
 
 

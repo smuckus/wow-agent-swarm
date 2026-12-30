@@ -3,7 +3,7 @@
 #
 #   scripts/server extract     copy the client's Data/ and extract maps, vmaps, mmaps, dbc (hours)
 #   scripts/server zone-art    compose zone map art for the dashboard from those MPQs (~30s)
-#   scripts/server item-icons  extract item icons and their display-ID manifest (~10s)
+#   scripts/server item-icons  extract inventory and combat ability icons
 #   scripts/server portals     index visible portal placements from client artwork
 #   scripts/server roads       prebake road segments from the copied terrain MPQs
 #   scripts/server up          start database, realmd and mangosd; wait until they are healthy

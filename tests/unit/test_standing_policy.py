@@ -88,5 +88,5 @@ def test_legal_pull_is_possible_regardless_of_pack_health_or_level(tmp_path):
     assert policy.contact(snapshot)[0] == "fight"
     assert not policy.disengage(snapshot)
     route = [(0, 0, 0), (31, 0, 0), (30, 25, 0)]
-    assert policy.route(route, escaping=True) is None
+    assert policy.route(route) is None
     assert policy.observations(snapshot)["route"]["exposed_to"]

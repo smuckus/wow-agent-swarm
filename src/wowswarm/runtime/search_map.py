@@ -691,6 +691,8 @@ class SearchMap:
         # Separate negative scans for different objectives sharing a name.
         state = engine.state(key if kind == "any" else (*key, kind), origin)
         state.target_kind = kind
+        if kind in ("area", "service"):
+            state.sighting = None
         self.origins[key] = state.origin
         before = ctx.snapshot(radius=None)
         stop = self._local_stop(before, key, state)
@@ -802,6 +804,7 @@ class SearchMap:
     async def _local_leg(self, ctx, key, destination, state, points):
         samples = []
         stop = None
+        result = None
 
         started_with_dot = self.hierarchical_search and dot_location(
             ctx.snapshot(radius=None), key[2]
@@ -827,27 +830,37 @@ class SearchMap:
         self.checking = True
         try:
             # Keep movement on the scheduler's owning task. This guard composes
-            # with survival checks and can stop mid-leg on first sighting.
+            # with route telemetry and can stop mid-leg on first sighting.
             with guard_route(inspect):
                 result = await ctx.action("move_to", *destination, max_yards=MAX_LEG)
         finally:
             snapshot = ctx.snapshot(radius=None)
             self.observe(snapshot)
             self.checking = False
+            char = snapshot["character"]
+            if char.get("position") and char.get("map_id") == key[0] and not stop:
+                samples.append(xyz(char["position"]))
+            new_ground = False
+            if samples and not (stop and stop.status == "done"):
+                try:
+                    new_ground = await self.exploration.finish(
+                        state,
+                        destination,
+                        points,
+                        samples,
+                        blocked=not result or result["result"] != "arrived",
+                    )
+                except NavigationError:
+                    new_ground = None
         stop = stop or self._local_stop(snapshot, key, state)
         if stop:
             return stop
-        samples.append(xyz(snapshot["character"]["position"]))
-        try:
-            new_ground = await self.exploration.finish(
-                state, destination, points, samples, blocked=result["result"] != "arrived"
-            )
-        except NavigationError as exc:
-            return SkillResult("needs_replan", str(exc))
+        if new_ground is None:
+            return SkillResult("needs_replan", "Could not verify search coverage.")
         if result["result"] == "arrived":
             if not new_ground:
                 return SkillResult(
-                    "progress",
+                    "needs_replan",
                     "Crossed previously checked ground. The target remains out of sight.",
                 )
             return SkillResult("progress", "Checked new ground. The target remains out of sight.")

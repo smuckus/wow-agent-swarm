@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .loadout import loadout, project_sheet
 from .prediction import Example, features, target_unit
 
 COMMIT = "combat:commit"
@@ -27,8 +28,15 @@ _FIELDS = {
 }
 
 
-def contact_inputs(inputs):
-    return {k: v for k, v in inputs.items() if k in _FIELDS}
+def contact_inputs(inputs, snapshot):
+    context = {k: v for k, v in inputs.items() if k in _FIELDS}
+    if "equipment" in snapshot:
+        worn = loadout(snapshot["equipment"], snapshot.get("armor_class"))
+        context.update(worn)
+        context.update(
+            project_sheet(snapshot["character"], worn, worn, context.get("target_delta"))
+        )
+    return context
 
 
 def opponent(snapshot, target):
@@ -37,7 +45,9 @@ def opponent(snapshot, target):
 
 
 def forecast(model, snapshot, target, inputs, fallback="skill:fight"):
-    est = model.predict(COMMIT, contact_inputs(inputs), opponent=opponent(snapshot, target))
+    est = model.predict(
+        COMMIT, contact_inputs(inputs, snapshot), opponent=opponent(snapshot, target)
+    )
     if not est.mean and fallback:
         # Existing private histories and portable mechanics have skill samples only.
         return model.predict(fallback, inputs)
@@ -62,6 +72,13 @@ class Commitment:
     work: int = 0
     minimum: int | None = None
     withdrew: bool = False
+    dealt: int = 0
+    swings: int = 0
+    taken: int = 0
+    physical: int = 0
+    first_hit: float | None = None
+    last_hit: float | None = None
+    initial_mana: int | None = None
 
     @classmethod
     def from_attempt(cls, action, labels, row, started, before, target, inputs):
@@ -89,7 +106,10 @@ class Commitment:
             before["event_sequence"],
             unit["guid"],
             opponent(before, target),
-            contact_inputs(inputs or features(before, target=target)),
+            contact_inputs(inputs or features(before, target=target), before),
+            initial_mana=before["character"].get("mana")
+            if before["character"].get("power_type", "mana") == "mana"
+            else None,
         )
 
     def observe(self, after, events):
@@ -98,6 +118,21 @@ class Commitment:
                 continue
             if event["kind"] in ("disconnected", "resurrected"):
                 return False
+            if event["kind"] in ("melee", "spell_damage"):
+                owner = after["character"]["guid"]
+                damage = event.get("damage", 0)
+                if event.get("target") == self.target and event.get("attacker") == owner:
+                    self.dealt += damage
+                    if event["kind"] == "melee":
+                        self.swings += damage
+                    if event.get("t") is not None:
+                        if self.first_hit is None:
+                            self.first_hit = event["t"]
+                        self.last_hit = event["t"]
+                elif event.get("target") == owner:
+                    self.taken += damage
+                    if event["kind"] == "melee":
+                        self.physical += damage
             if event["kind"] == "xp_gained" and _receipt(event, self.target):
                 self.xp += event.get("total_exp") or 0
             if event["kind"] == "quest_kill" and _receipt(event, self.target):
@@ -118,6 +153,20 @@ class Commitment:
             work=self.work,
             seconds=round(now - self.started, 3),
         )
+        if self.dealt:
+            y["swing_share"] = self.swings / self.dealt
+        if self.taken:
+            y["physical_share"] = self.physical / self.taken
+        if self.first_hit is not None and self.last_hit is not None:
+            y["damage_seconds"] = max(0, min(y["seconds"], self.last_hit - self.first_hit))
+        if (
+            self.inputs.get("sheet_mana")
+            and self.initial_mana is not None
+            and char.get("power_type", "mana") == "mana"
+            and char.get("mana") is not None
+        ):
+            y["power_delta"] = char["mana"] - self.initial_mana
+            y["power_change"] = y["power_delta"] / self.inputs["sheet_mana"]
         initial = self.inputs.get("health")
         final = char.get("health") if char["alive"] else 0
         if initial is not None and final is not None:

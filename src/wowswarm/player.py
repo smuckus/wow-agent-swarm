@@ -21,9 +21,11 @@ from wowswarm.client.item_context import (
     HEARTHSTONE_ITEM,
     HEARTHSTONE_SPELL,
     WEAPON_PROFICIENCIES,
+    armor_class,
     consumable_options,
     equipment_options,
     home_travel_option,
+    item_activations,
 )
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.objects import F
@@ -222,6 +224,7 @@ class PlayerAPI:
             "inventory": inventory,
             "storage_capacity": storage,
             "equipment": equipment,
+            "armor_class": armor_class(skills),
             "weapon_skills": {k: skills[k] for k in WEAPON_PROFICIENCIES.values() if k in skills},
             "equipment_options": equipment_options(
                 inventory,
@@ -1221,6 +1224,26 @@ class PlayerAPI:
             )
             if trigger == 0
         }
+
+    def combat_items(self, snapshot):
+        """Resolve on-use spells from carried instances, including equipped items."""
+        client = self._client
+        equipped = {i["guid"] for i in snapshot["equipment"] if i}
+        seen = set()
+        for item, info, blockers, _, remaining in item_activations(
+            snapshot["inventory"],
+            snapshot["character"],
+            {row["id"]: row["value"] for row in client.skills()},
+            client.spells,
+            load_spell_catalog(client.settings.data_dir),
+            client.cooldown,
+        ):
+            if blockers or remaining or item["entry"] in seen:
+                continue
+            if item.get("inventory_type") and item["guid"] not in equipped:
+                continue
+            seen.add(item["entry"])
+            yield item, info
 
     def combat_metadata(self):
         """Static ability properties only for spells this character knows."""

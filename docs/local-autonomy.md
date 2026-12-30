@@ -135,17 +135,26 @@ writes the entire question and reply. The helper can use its own recorded
 positions for creatures, NPCs, objects and visited areas. An inaccurate
 answer can go out over chat.
 
-The listener gives the actual conversation to the model. It can extract
-a map ID and signed world XYZ and suggest up to three ordered
-[skill calls](../src/wowswarm/evaluation/social_actions.py). Coordinates
-are optional and must appear in the message. A same-map point biases up to
-six local search legs. Personal sightings and minimap markers take priority.
+The listener uses one [interpretation schema](../src/wowswarm/evaluation/social_actions.py)
+for item questions, quest directions and general blockers. A reply can propose
+a local option, up to three ordered skill calls, or a named waypoint.
+Signed XYZ must appear in the reply. When a local reply omits the map number,
+the listener uses the map recorded when asking. An explicit different map
+cannot be treated as local. The listener asks the model to seek clarification
+when the destination is ambiguous.
+
+A waypoint proposes `explore_for` and competes in local scoring with a
+bounded information value that falls with unsuccessful probes. The planner
+still declines a negative best score. A selected trip can span more than
+six legs. A new closest approach by more than five yards preserves the
+probe budget. Six unsuccessful probes or expiry retire the lead. Personal
+sightings and minimap markers take priority.
 The local navigator still checks routes. Reaching the point without seeing
 the target retires the lead. Seeing the target within 45 yards of the tip
 credits the speaker. A bearing alone can guide a search, but a later sighting
 does not prove the accuracy of that bearing.
 
-The local planner considers only the current proposal for an active quest
+The planner considers one step at a time for a current quest or blocker
 on the same map. It checks exploration arguments and resolves other suggestions
 against a unique available action. A whisper cannot issue commands directly.
 The planner logs what it would have picked without the proposal. A verified
@@ -153,21 +162,47 @@ effect is required to advance, with six attempts across the proposed steps.
 Quest credit and loot require separate evidence. The listener never copies
 a tip into its own sightings.
 
+All three call sites (chat, consultation and translation) use the same
+32,768-token context size to keep the same Ollama runner resident.
+The model still receives only the evidence assembled for that request.
+For general questions the responder searches its own observed locations,
+partial matches and nearby service providers, including their observed
+roles. It also scans up to 256 MiB of its own latest decision log off the
+game loop for distinct verified outcomes, retaining multiple targets for
+the same action. The numbered evidence list uses a 22,000-byte serialized
+budget and only includes whole records. A location record can support
+directions. Claims about personal actions need an action with a verified
+effect. Checking the evidence type does not prove every claim in free text.
+
 The mailbox holds at most 24 jobs and submits one at a time. Each character
 can ask a new question every two minutes and spend up to six social model
 calls per rolling five minutes across questions, answers, interpretations
 and retries. The budget persists through reconnects. The mailbox waits for
 budget before joining the GPU queue, and a question cooldown permits replies.
 
-In a shared
-event loop social requests use the background admission queue with aging.
-The process-per-character fleet uses a FIFO of opaque file tickets for the
-GPU. Social requests and each automatic consultation turn share this queue.
-Only the ticket order crosses processes. The 150-second Ollama
-timeout begins after admission. Compare the `social_admitted` queue duration,
-`social_request` total elapsed wait including restarts, and `social_timing`
-model request time. A controlled delay measures tolerance to contention,
-not the load of a forty-agent fleet.
+In a shared event loop, social requests use the background admission queue
+with aging. In the process-per-character fleet a single [inference
+broker](../src/wowswarm/inference/broker.py) owns the Ollama connection.
+All workers for one GPU must use the same private admission directory. The
+first caller starts the broker on demand over a local Unix socket. It exits
+after five idle minutes. Requests made outside the fleet bypass its rotation.
+
+Each character GUID has one FIFO for both social and blocker calls. After
+one turn, the character moves behind all other waiting characters. Retries,
+tool follow-ups and translations each need a new turn. The worker can
+withdraw an obsolete request at admission before sending any prompt.
+Disconnecting cancels queued or in-flight work. A broker outage fails the
+call and the next request can start a new broker. CPU gameplay continues.
+A slow turn still delays peers, with a 155-second limit after admission.
+Round-robin balances turns. Generation times can vary substantially.
+
+The broker publishes the current call to the OBS overlay when enabled.
+Its bounded `.social-admission/turns.jsonl` log records the character GUID,
+lane, job ID, queue, grant, dispatch, completion or withdrawal and timing.
+It omits prompts and responses. Count completed calls by GUID and compare
+grant waits with the character's `social_admitted` and
+`consultation_admitted` events. The `social_request` wait also includes
+mailbox delays, cooldowns and restarts.
 
 The [live tests](../tests/server/test_local_social.py) use disposable
 characters and normal quest acceptance and loot. The first exercises
@@ -397,6 +432,48 @@ of any particular subsystem. Short runs also cannot establish hour-long
 stability. The earlier shared-loop trial had no movement warnings for the
 first twenty minutes.
 
+### How the local planner finds alternatives
+
+During ordinary sustained play the planner reads the registered starter and
+authored skills on each decision. A new skill can enter the shortlist when it
+declares a measurable effect and its required inputs can be bound. Finite
+choices, defaults and observed selectors work directly. An arbitrary string
+such as a search phrase still needs a source. Quest bindings, transactions,
+recovery and reachable compass moves keep their specific sources of evidence.
+For example, a vendor and an item both appearing in memory cannot establish a
+current offer for that item.
+
+[Proposals](../src/wowswarm/evaluation/local_proposals.py) uses the character's
+private outcome estimates and a diminishing allowance for uncertainty. It
+shortlists up to eight skill names and four calls per name from rotating
+pages. These bounds apply to catalog proposals. Existing task plans and
+adviser calls also compete in the final ranking. A proposal never counts as
+a training example. Dispatched skills record an argument fingerprint so
+outcomes with different arguments can share evidence at reduced weight.
+The final score still includes route exposure and can decline discretionary
+work when every alternative scores below zero.
+
+In the decision log, compare `local_progress.proposals.skills` with
+`local_plan.options` and the dispatched `step`. The first is a shortlist,
+the second is the final ranking, and only the last records execution.
+
+Run [replay-local-proposals.py](../scripts/replay-local-proposals.py) with
+the local MiniLM environment, client data and navigation service available.
+Pass one or more character directories from the experiment as arguments.
+
+```sh
+PYTHONPATH=src python scripts/replay-local-proposals.py "$run"/[A-Z]*/
+```
+
+This read-only replay samples the latest alive, out-of-combat skill opening
+and the latest such opening within reach of a road if different. It uses the
+dispatch ID to seed the rotating page. It reconstructs the road view at the
+recorded position, filters travel evidence by timestamp and only loads
+training examples before the delayed outcome cutoff. Retired examples,
+exact dialog state, transient advice and some nearby unit observations can
+be missing. This measures candidate coverage and choices on reconstructed
+states. A replay cannot verify that the agent arrived or gained XP.
+
 ### Investigating a sustained stall
 
 The local planner writes raw diagnostics on every decision. Its per-character
@@ -423,15 +500,27 @@ skills while a request waits or runs.
 * The ledger ranks the current issues. A fresh peer question or proposed
   plan for that quest gets up to three minutes before escalation. The
   runner checks the same pending episode again at each decision.
-* One agent gets one outstanding investigation and at most one new case
-  per hour. The cooldown starts at first GPU admission and survives reconnects.
-  A cancelled wait before admission costs no budget. A case expires after
+* Each agent can have one outstanding investigation. A usable plan sets
+  a randomized 12–18 minute cooldown for new cases. A failure, an empty
+  proposal or cancellation after admission instead schedules another
+  opportunity in 2–5 minutes. Consecutive failures in the same episode
+  double this window up to 8–20 minutes. The deadline and failure count
+  persist across reconnects. A cancelled wait before admission costs no
+  budget. Existing plans and their bounded follow-ups keep their own
+  lifetime. The agent checks relevance again before retrying. A case expires after
   15 minutes including queuing. After the cooldown a continuing stall can
   be reconsidered if the agent took more steps. The next review sees the
-  previous proposal and last measured trial. Each turn obtains a new ticket. Model time
+  previous proposal and last measured trial. Each model call rejoins the rotation. Model time
   across turns is bounded to 180 seconds per consultation. Two follow-ups
   are available within the same case, only for the same unresolved question
   with fresh evidence. A follow-up does not extend the case deadline.
+* The adviser and action translator see current bag space independently of the
+  three highest-ranked issues. Zero means full and null means unrecorded.
+  The adviser sees carried items, vendor forecasts and the best declined plan,
+  if any. A declined plan was never dispatched. The brief prioritizes the
+  requested quest and includes remaining counters, up to 2,048 characters of
+  objective text and 4,096 of description per quest. Longer records can be read
+  with the quest tool.
 * The model can make five reads against a frozen view of its own recent
   gameplay, full observed quest text, manual and skill contracts. At least
   one read must return gameplay evidence. A reasoning turn has a 2,048

@@ -59,7 +59,7 @@ p:empty, span:empty, [hidden] { display: none !important; }
 h1 { font-size: 24px; line-height: 1.1; letter-spacing: -.025em; }
 #character-details, #resource { text-transform: capitalize; }
 #character-details { color: var(--muted); font-size: 14px; }
-#character-name, #character-details, .truncate, .section-title span, .group-title span {
+#character-name, #character-details, .group-title span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -93,10 +93,33 @@ progress::-moz-progress-bar { background: var(--bar, var(--accent)); }
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overflow-wrap: anywhere;
   background: linear-gradient(155deg, #172c31 0%, #101f24 30%, #0a1417 95%);
 }
-.rail section { padding: 10px 14px; min-width: 0; border-top: 1px solid var(--line); }
-.rail .work { border-top: 0; padding-top: 13px; background: linear-gradient(95deg,#21494366,transparent); }
+.rail .work {
+  /* Reserve the same three argument lines even while observing between calls.
+     The scrolling feed must keep a stationary viewport across skill changes. */
+  flex: 0 0 306px;
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  padding: 14px;
+  background: linear-gradient(95deg,#21494366,transparent);
+  border-bottom: 1px solid var(--line);
+}
+#telemetry-window { position: relative; flex: 1; min-height: 0; overflow: clip; }
+#telemetry-feed { position: relative; will-change: transform; }
+#telemetry-feed > section { padding: 15px 16px; min-width: 0; line-height: 1.4; }
+#telemetry-feed > section + section { border-top: 1px solid var(--line); }
+#telemetry-feed .section-title { flex-wrap: wrap; gap: 3px 8px; }
+#telemetry-feed h2 { white-space: normal; }
+#scroll-position {
+  position: absolute;
+  inset: 0 3px auto auto;
+  width: 3px;
+  background: #80e0bf66;
+  border-radius: 3px;
+}
 h2 {
   font-size: 12px;
   font-weight: 750;
@@ -118,35 +141,56 @@ h2 {
 #goal { margin-top: 4px; font-size: 15px; color: #cbdcda; }
 .action-line { justify-content: start; margin-top: 6px; color: var(--accent); }
 .action-line svg { flex-shrink: 0; }
-#action { font-size: 25px; letter-spacing: -.02em; line-height: 1.15; }
+#action { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 23px; letter-spacing: -.02em; line-height: 1.15; }
 #action::first-letter, #context-detail::first-letter { text-transform: uppercase; }
-#action-detail { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; }
+#action-detail { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; line-height: 19px; }
 .argument { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .argument small { color: var(--muted); font-size: 13px; white-space: nowrap; }
-.argument strong { font-size: 15px; font-weight: 600; }
-#action-detail:has(.argument:nth-child(4)) .argument { width: calc(50% - 6px); }
-#action-detail:has(.argument:nth-child(3)) ~ #receipt { -webkit-line-clamp: 1; }
+.argument strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
 #plan-detail, #model-stats { font-size: 13px; margin-top: 3px; }
 #receipt, #context-detail { font-size: 15px; margin-top: 5px; }
 #receipt { color: #d0dcdf; }
 #receipt[data-failed=true], #context[data-tone=warning] #context-detail { color: var(--warning); }
 .muted { color: var(--muted); }
-.clamp, #search-target {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.rail #context { min-height: 100px; }
 .encounter { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; }
-.encounter strong { flex: none; font-weight: 600; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 56%; }
+.encounter strong { font-weight: 600; color: var(--accent); }
 .encounter p { font-size: 13px; color: var(--muted); }
-#quest-rows { display: grid; gap: 9px; padding: 7px 0 0; list-style: none; }
+#quest-rows { display: grid; gap: 15px; padding: 10px 0 0; list-style: none; }
 .quest { display: grid; gap: 2px; min-width: 0; }
-.quest strong, .quest span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quest span { color: #c4d2d4; font-size: 14px; }
 .quest progress { height: 4px; margin-top: 2px; --bar: var(--gold); }
+/* Stay in view and keep the feed height constant across model handoffs. */
+#shared-model {
+  flex: 0 0 106px;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+  background: #102025;
+  padding: 10px 14px;
+}
+#shared-model.busy { background: linear-gradient(105deg, #183938, #102025); }
+#shared-model.busy #shared-status { color: var(--accent); }
+#shared-status::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: currentColor;
+}
+#shared-owner { margin: 5px 0 3px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#shared-task { color: var(--accent); font-size: 14px; }
+#shared-task::before { content: " · "; color: var(--muted); }
+#shared-detail {
+  color: #d0dedd;
+  font-size: 14px;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 #session {
   display: flex;
   margin-top: auto;
@@ -240,24 +284,13 @@ h2 {
 }
 #search-pin[hidden] { display: none; }
 .search-details { overflow-wrap: anywhere; }
-.search-details p { font-size: 13px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.search-details p { font-size: 14px; }
 .search-details p:not(:empty) { margin-top: 5px; }
 #search-target { font-size: 15px; color: var(--accent); }
 
-#search-result { white-space: normal; }
-#search-result:not(:empty) + #search-orientation { display: none; }
-#overlay[data-search=true] .rail section { padding-block: 8px; }
-#overlay[data-search=true] .work { min-height: 173px; flex: none; }
-#overlay[data-search=true] #context { height: 94px; min-height: 0; flex: none; }
-#overlay[data-search=true] #quests { margin-top: auto; min-height: 144px; }
-#overlay[data-search=true] #session { margin-top: 0; }
-
 #consultation {
-  grid-area: 1 / 2 / -1;
-  z-index: 2;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
   padding: 18px 16px;
   gap: 20px;
   background: linear-gradient(140deg, #183539, var(--ink) 65%);
@@ -265,7 +298,7 @@ h2 {
 }
 #consultation header { border-bottom: 1px solid var(--line); padding-bottom: 16px; }
 #consult-name { font-size: 25px; margin: 12px 0 3px; }
-#consult-subject, #consult-reads p, #consult-reads strong, #consult-answer {
+#consultation[data-replay=true] :is(#consult-subject, #consult-reads p, #consult-reads strong, #consult-answer) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -288,6 +321,8 @@ h2 {
 #consult-answer { margin-top: 8px; -webkit-line-clamp: 11; }
 #consultation[data-replay=true] {
   grid-area: 1 / 1 / -1 / -1;
+  z-index: 2;
+  overflow: hidden;
   display: grid;
   grid-template-columns: 36% minmax(0, 1fr);
   grid-template-rows: auto 1fr;
@@ -305,16 +340,10 @@ h2 {
 #consultation[data-replay=true] #consult-reads p { -webkit-line-clamp: 2; font-size: 17px; }
 #consultation[data-replay=true] #consult-answer { -webkit-line-clamp: 13; }
 
-/* Keep the task and game viewport stable during a long conversation. */
-#overlay[data-exchange=true] :is(#context, #encounters) { display: none; }
-#overlay[data-exchange=true] #quests { min-height: 0; overflow: hidden; }
-#exchange { background: #1c3035; flex: none; }
-#exchange-peer { color: #ecd0fa; }
-#exchange p {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  overflow: hidden;
+.conversation { background: #1c3035; }
+#exchange .section-title { margin-top: 9px; }
+#exchange-peer, #pending-peer { color: #ecd0fa; }
+.conversation p {
   overflow-wrap: anywhere;
   font-size: 16px;
   line-height: 1.3;
@@ -322,23 +351,31 @@ h2 {
   border-left: 3px solid #d9acdf;
   padding-left: 9px;
 }
-#exchange p:empty { display: none; }
 #exchange #exchange-answer { border-color: var(--accent); color: #beeee2; }
-#exchange-state { color: var(--gold); margin-top: 9px; font-size: 14px; }
-#overlay[data-search=true][data-exchange=true] #exchange p { -webkit-line-clamp: 2; }
+.exchange-state { color: var(--gold); margin-top: 9px; font-size: 14px; }
 
 /* Show one model's scores at a time, including an exploratory choice below rank three. */
-#ranking { flex: none; }
+#ranking { position: absolute; inset: 136px 14px 0; padding-top: 9px; border-top: 1px solid var(--line); }
+#action-detail { max-height: 61px; overflow: hidden; }
+#rank-rows li > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #rank-key { color: var(--accent); font-weight: 600; }
 #rank-rows { margin-top: 5px; padding: 0; }
 #rank-rows li {
   display: grid;
   grid-template-columns: 17px minmax(0, 1fr) max-content;
   align-items: center;
-  padding: 4px 6px;
+  padding: 7px 6px;
   border-radius: 4px;
   color: #d3dfdf;
   font-size: 14px;
+}
+#rank-rows img {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+  margin-right: 6px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #8ac4aa;
 }
 #rank-rows b, #rank-rows small { color: var(--muted); font-size: 13px; }
 #rank-rows strong { text-align: right; font-weight: 600; }
@@ -346,10 +383,3 @@ h2 {
 #rank-rows [data-selected=true] small { color: #cdf4e7; }
 #rank-rows [data-selected=true] b { color: var(--accent); }
 #rank-rows [data-selected=true] strong::before { content: "◆"; margin-right: 4px; font-size: 10px; }
-#consultation:has(#ranking:not([hidden])) { gap: 12px; }
-#consultation:has(#ranking:not([hidden])) #consult-answer { -webkit-line-clamp: 6; }
-#overlay[data-ranked=true] #quests { min-height: 0; overflow: hidden; }
-#overlay[data-ranked=true] .work { flex: none; min-height: 0; }
-#overlay[data-ranked=true] #context { min-height: 0; height: auto; }
-#overlay[data-ranked=true][data-search=true] #encounters { display: none; }
-#overlay[data-ranked=true][data-exchange=true] #exchange p { -webkit-line-clamp: 2; }

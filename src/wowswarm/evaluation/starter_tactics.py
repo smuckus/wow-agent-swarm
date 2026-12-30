@@ -11,7 +11,34 @@ from wowswarm.runtime.tactics import current
 MAX_EXPLORATION = 0.18
 
 
-def value(est, stance="balanced", *, reserve=False, pursuing=False, progress_value=None):
+def xp_value(xp):
+    return 0.38 * math.tanh(xp / 20)
+
+
+def attributable(sample, _inputs):
+    """Keep raw observations for learning. Score a failed, effectless call
+    on its own receipts and costs, without credit for passive regeneration
+    or for another action's later gains.
+    """
+    y = sample.outcomes
+    if y.get("completed") != 0 or y.get("effect") != 0:
+        return y
+    return {
+        key: min(0, v)
+        if key.startswith(("health_change", "power_change", "work_", "loot_", "xp_"))
+        else v
+        for key, v in y.items()
+    }
+
+
+def value(
+    est, stance="balanced", *, reserve=False, pursuing=False, progress_value=None, shrink=True
+):
+    # For paired counterfactuals, compare conditional means. Shrinking the
+    # less common loadout toward zero would make a sparse history look safer.
+    def observed(key, default=0.0):
+        return est.adjusted(key, default) if shrink else est.mean.get(key, default)
+
     # These cumulative observations overlap. Blend them, don't award a kill
     # four times or assign the next skill's work as direct credit.
     def metric(name):
@@ -19,27 +46,27 @@ def value(est, stance="balanced", *, reserve=False, pursuing=False, progress_val
         for suffix, w in zip(("", *(f"_{n}s" for n in WINDOWS)), (1, 0.5, 0.3, 0.12), strict=True):
             key = name + suffix
             if est.support.get(key):
-                total += w * est.adjusted(key)
+                total += w * observed(key)
                 weight += w
         return total / weight if weight else 0
 
-    death = max(est.adjusted("death"), metric("death"), 0.65 * est.adjusted("delayed_death"))
+    death = max(observed("death"), metric("death"), 0.65 * observed("delayed_death"))
     if reserve:
         # Death and exhausting the current HP reserve overlap.
-        death = max(death, est.adjusted("depleted"))
+        death = max(death, observed("depleted"))
     work = 0.6 * metric("work") if progress_value is None else progress_value
     return (
         work
-        + (0 if pursuing else 0.38 * math.tanh(metric("xp") / 20))
+        + (0 if pursuing else xp_value(metric("xp")))
+        - observed("capacity_denied")
         + 0.08 * metric("loot")
-        + 0.22 * est.adjusted("found")
         + 0.35 * metric("health_change")
         + 0.1 * metric("power_change")
         - 0.12 * math.tanh(metric("durability_loss") / 10)
-        + est.adjusted("recovery", 0.5)
+        + observed("recovery", 0.5)
         - 0.5
         - 2.4 * death * (1 if stance == "balanced" else 1.5)
-        - 0.12 * min(1, est.adjusted("seconds") / 45)
+        - 0.12 * min(1, observed("seconds") / 45)
     )
 
 

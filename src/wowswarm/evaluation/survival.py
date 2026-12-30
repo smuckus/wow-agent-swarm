@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from wowswarm.client.client import guard_route
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.runtime.encounters import EncounterContext, EncounterRecorder
+from wowswarm.runtime.route_risk import hostiles, route_exposures
 from wowswarm.runtime.tactics import current, executing
 
 from .quest_skills import RADIUS, active_attackers, combat_target, coordinates
@@ -24,45 +25,6 @@ def _fraction(unit, key):
     if maximum and unit.get(key) is not None:
         return unit[key] / maximum
     return None
-
-
-def _distance(point, segment):
-    start, end = segment
-    delta = [b - a for a, b in zip(start, end, strict=True)]
-    square = sum(d * d for d in delta)
-    where = sum((p - a) * d for p, a, d in zip(point, start, delta, strict=True))
-    t = min(1, max(0, where / square)) if square else 0
-    return math.dist(point, [a + t * d for a, d in zip(start, delta, strict=True)])
-
-
-def _hostiles(snapshot):
-    return [
-        u
-        for u in snapshot.get("nearby", ())
-        if u.get("alive")
-        and u.get("type") == "creature"
-        and u.get("position")
-        and u.get("static_faction_reaction") == "hostile"
-        and not combat_target_blocker(u)
-    ]
-
-
-def _exposures(snapshot, route):
-    """Conservative proximity estimate from visible units, never a server aggro oracle."""
-    level = snapshot["character"].get("level") or 1
-    segments = list(zip(route[:-1], route[1:], strict=True))
-    exposed = []
-    for unit in _hostiles(snapshot):
-        pos = coordinates(unit["position"])
-        # Don't block a way out of an existing hazard.
-        radius = (
-            30 if unit.get("skull") else min(30, max(8, 20 + (unit.get("level") or level) - level))
-        )
-        if any(
-            _distance(pos, edge) < min(radius, math.dist(pos, route[0]) - 0.1) for edge in segments
-        ):
-            exposed.append(unit)
-    return exposed
 
 
 class SurvivalPolicy:
@@ -351,54 +313,29 @@ class SurvivalPolicy:
         point = coordinates(target["position"])
         return [target] + [
             u
-            for u in _hostiles(snapshot)
+            for u in hostiles(snapshot)
             if u["guid"] != target["guid"] and math.dist(coordinates(u["position"]), point) < 14
         ]
 
-    def route(self, route, *, escaping=False, target=None):
+    def route(self, route):
+        """Observe the route during execution. Movement and combat reactions own interruptions."""
         snapshot = self.player.snapshot(radius=RADIUS)
         char = snapshot.get("character") or {}
         if not char.get("alive") or len(route) < 2:
             return None
         self.remember(snapshot)
-        threats = _exposures(snapshot, route)
+        threats = route_exposures(snapshot, route)
         distance = sum(math.dist(a, b) for a, b in zip(route[:-1], route[1:], strict=True))
         self._route_view = {
             "remaining_yards": round(distance, 1),
             "direct_yards": round(math.dist(route[0], route[-1]), 1),
             "exposed_to": [u["guid"] for u in threats],
         }
-        if (
-            threats
-            and not escaping
-            and not char.get("in_combat")
-            and char.get("alive")
-            and not char.get("ghost")
-            and not active_attackers(snapshot)
-        ):
-            for threat in threats:
-                if self.predictions and self.predictions.exposed(
-                    snapshot, threat["guid"], self.policy
-                ):
-                    reason = "Predicted poor combat outcome along this route. Reassess."
-                    self._record(
-                        snapshot,
-                        self._context(snapshot, "approach", threats),
-                        "defer",
-                        reason,
-                        target=threat["guid"],
-                        route=route,
-                    )
-                    return reason
-            self._record(
-                snapshot,
-                self._context(snapshot, "approach", threats),
-                "proceed",
-                "Observed hostiles along the route",
-                target=target,
-                route=route,
-            )
-        return None
+
+    def assess_route(self, snapshot, action, path, intended=None):
+        """Compare incidental contact before selection, with the released skill's scores."""
+        with self.standing(action):
+            return self.predictions.route_exposure(snapshot, path, self.policy, intended)
 
     @contextmanager
     def guarding(self, action, target=None):
@@ -411,7 +348,7 @@ class SurvivalPolicy:
         self._breakoff = None
         try:
             with guard_route(
-                lambda points: self.route(points, escaping=action == "retreat", target=target),
+                self.route,
                 on_start=self.history.record_retreat_leg if action == "retreat" else None,
             ):
                 yield

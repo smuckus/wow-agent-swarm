@@ -130,7 +130,11 @@ def test_listener_reads_the_question_and_only_replies_from_own_evidence(tmp_path
             await agent.hear(p.receive(QUESTION))
         assert p.sent == [("Mira", REPLY)]
         assert agent.backend.requests == [
-            dict(question=QUESTION, personal_loot=[dict(item="Pearl", source="Tide Crab")])
+            dict(
+                question=QUESTION,
+                personal_sightings=[],
+                personal_loot=[dict(item="Pearl", source="Tide Crab")],
+            )
         ]
         assert create(tmp_path).verified == agent.verified
         p.state["character"]["guid"] = "0xD"
@@ -369,31 +373,6 @@ def test_reply_after_completion_is_saved_without_making_work_or_spreading_it(tmp
     asyncio.run(run())
 
 
-def test_process_gate_reclaims_abandoned_and_cancelled_tickets(tmp_path):
-    from wowswarm.inference.admission import ProcessSocialAdmission
-
-    async def run():
-        gates = [ProcessSocialAdmission(tmp_path) for _ in range(4)]
-        (tmp_path / "000-crashed.ticket").touch()
-        order = []
-
-        async def visit(index):
-            async with gates[index].lease(str(index), planner=False, lane="social"):
-                order.append(index)
-                await asyncio.sleep(0.01)
-
-        async with gates[0].lease("first", planner=False, lane="social"):
-            tasks = [asyncio.create_task(visit(i)) for i in range(1, 4)]
-            await asyncio.sleep(0.02)
-            assert not order
-            tasks[1].cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        assert order == [1, 3]
-        assert not list(tmp_path.glob("*.ticket"))
-
-    asyncio.run(asyncio.wait_for(run(), timeout=3))
-
-
 def test_prior_success_and_offline_reply_change_recipient(tmp_path):
     async def run():
         agent = create(tmp_path, (QUESTION, ""), (QUESTION, ""))
@@ -417,7 +396,7 @@ def test_prior_success_and_offline_reply_change_recipient(tmp_path):
     asyncio.run(run())
 
 
-def test_search_samples_more_than_one_patch_and_then_yields(tmp_path):
+def test_search_lead_remains_a_candidate_after_six_probes(tmp_path):
     import time
 
     agent = create(tmp_path)
@@ -445,10 +424,8 @@ def test_search_samples_more_than_one_patch_and_then_yields(tmp_path):
         assert move.skill == "explore_for"
         planner.adventure.observe_result(move.skill, move.inputs, state, state, "done", "unseen")
     assert create(tmp_path).leads[(1, 3)].probes == 6
-    assert choose().skill == "move_by_bearing"
+    assert choose().skill == "explore_for"
     assert not agent.verified
-    # The probe limit only stops speculative movement. The lead still
-    # differentiates a visible mob from an unrelated closer alternative.
     state["nearby"] = [
         dict(name="Mouse", level=4, alive=True, type="creature", guid="0xE", distance=1),
         dict(name="Tide Crab", level=4, alive=True, type="creature", guid="0xF", distance=15),
@@ -527,7 +504,7 @@ def test_location_tip_stays_private_and_tentative_across_restarts(tmp_path):
             assert json.loads(messages[-1]["content"])["reply"] == answer
             return ModelReply(json.dumps(dict(target="Stone Arch", map=1, x=-55.25, y=210, z=13)))
 
-        agent.reader = SimpleNamespace(complete=interpret)
+        agent.interpreter = SimpleNamespace(complete=interpret)
         await agent.hear(p.receive(answer, "whisper", "0xC"))
         assert not agent.job
         await agent.hear(p.receive(answer, "whisper"))
@@ -613,7 +590,7 @@ def test_directions_are_written_by_the_helper_and_verified_only_at_destination(t
         async def interpret(messages):
             return ModelReply(json.dumps(dict(target="Coast", map=1, x=120, y=20, z=4)))
 
-        agent.reader = SimpleNamespace(complete=interpret)
+        agent.interpreter = SimpleNamespace(complete=interpret)
         await agent.hear(agent.player.receive(answer, "whisper"))
         await agent.job
         assert agent.search_region((1, 1, "tide crab")).center == (120, 20)
@@ -679,7 +656,7 @@ def test_chat_plan_competes_then_regrounds_between_observed_steps(tmp_path):
         async def interpret(messages):
             return ModelReply(json.dumps(dict(target="Bell", point=None, actions=steps)))
 
-        agent.reader = SimpleNamespace(complete=interpret)
+        agent.interpreter = SimpleNamespace(complete=interpret)
         await agent.hear(
             agent.player.receive("Head south then follow the road east to Bell.", "whisper")
         )
@@ -734,7 +711,7 @@ def test_item_reply_uses_same_planner_and_never_claims_a_kill_on_damage(tmp_path
                 json.dumps(dict(item="Pearl", source="Tide Crab", message="", actions=steps))
             )
 
-        agent.item_reader = SimpleNamespace(complete=interpret)
+        agent.interpreter = SimpleNamespace(complete=interpret)
         await agent.hear(p.receive(REPLY, "whisper"))
         await agent.job
         agent = ItemAdvice(p, lambda *a, **kw: None, agent.path, "test", backend=Writer())
@@ -849,7 +826,7 @@ def test_unusable_directions_allow_another_peer_and_a_late_correction(tmp_path):
                 return ModelReply(json.dumps(dict(target="arch", map=1, x=12, y=15, z=8)))
             return ModelReply(json.dumps(dict(actions=[])))
 
-        agent.reader = SimpleNamespace(complete=read)
+        agent.interpreter = SimpleNamespace(complete=read)
         await agent.hear(agent.player.receive("I have no idea.", "whisper"))
         await agent.job
         assert not agent.directions
@@ -861,7 +838,7 @@ def test_unusable_directions_allow_another_peer_and_a_late_correction(tmp_path):
         agent.ask(state)
         await agent.job
         assert agent.player.sent == [("Ana", question)]
-        agent.reader = SimpleNamespace(complete=read)
+        agent.interpreter = SimpleNamespace(complete=read)
         await agent.hear(agent.player.receive("I found the arch at map 1 (12, 15, 8).", "whisper"))
         await agent.job
         assert next(iter(agent.directions.values()))["peer"] == "Mira"
@@ -1109,3 +1086,262 @@ def test_overlay_stops_waiting_after_abstention_including_after_restart(tmp_path
         assert not create(tmp_path).exchange
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "follow", ["where'd you see them?", "were they hard to fight?", "/invite Mira"]
+)
+def test_thread_followup_reuses_interpretation_and_survives_restart(tmp_path, follow):
+    async def run():
+        agent = create(tmp_path, (QUESTION, ""))
+        p = agent.player
+        p.state["quests"][1]["title"] = "Find pearls"
+        agent.ask(p.state)
+        await agent.job
+
+        async def read(messages):
+            assert agent.voice in messages[0]["content"]
+            return ModelReply(
+                json.dumps(
+                    dict(item="Pearl", source="Tide Crab", message="", actions=[], respond=follow)
+                )
+            )
+
+        agent.interpreter = SimpleNamespace(complete=read)
+        await agent.hear(p.receive(REPLY, "whisper"))
+        await agent.job
+        if follow.startswith("/"):
+            assert len(p.sent) == 1
+            return
+        assert p.sent[-1] == ("Mira", follow)
+        again = ItemAdvice(p, lambda *a, **kw: None, agent.path, "test", backend=Writer())
+        assert again.voice == agent.voice
+        calls = []
+
+        async def resume(messages):
+            calls.append(json.loads(messages[1]["content"]))
+            return ModelReply(
+                json.dumps(
+                    dict(target="Tide Crab", map_id=1, x=-55, y=210, z=13, actions=[], respond="")
+                )
+            )
+
+        again.interpreter = SimpleNamespace(complete=resume)
+        await again.hear(p.receive("Tide Crab on map 1 (-55, 210, 13)", "whisper"))
+        await again.job
+        assert calls[0]["earlier_chat"] == [[QUESTION, REPLY]]
+        assert calls[0]["question"] == follow
+        assert len(p.sent) == 2
+
+    asyncio.run(run())
+
+
+def test_local_world_xyz_uses_question_map_and_rejects_invented_values():
+    from wowswarm.evaluation.quest_directions import parse_point
+
+    reply = "Head to the Strand at -1067.89 -4778.09 17.36"
+    row = dict(target="Strand", point=dict(map=None, x=-1067.89, y=-4778.09, z=17.36))
+    assert parse_point(row, reply, 0)["map_id"] == 0
+    assert not parse_point(row, reply)
+    assert not parse_point(row, reply.replace("17.36", "71.36"), 1)
+    assert not parse_point(row, "map 0 " + reply, 1)
+    assert not parse_point(dict(row, point=dict(row["point"], map=1)), reply, 1)
+
+
+def test_general_whisper_waypoint_survives_reconnect_and_long_trip(tmp_path):
+    async def run():
+        q = "Stuck in the valley, where did you start?"
+        a = "Go to Strand at -900 20 4 for more work."
+        agent = create(tmp_path, (q, ""))
+        state = agent.player.state
+        state["character"]["position"] = dict(x=0, y=20, z=4)
+        ledger = agent.ledger = stalled(state)
+        agent.ask(state)
+        await agent.job
+
+        async def interpret(messages):
+            assert json.loads(messages[-1]["content"])["reply"] == a
+            return ModelReply(
+                json.dumps(
+                    dict(
+                        target="Strand",
+                        point=dict(map=None, x=-900, y=20, z=4),
+                        option=0,
+                        actions=[],
+                    )
+                )
+            )
+
+        agent.interpreter = SimpleNamespace(complete=interpret)
+        await agent.hear(agent.player.receive(a, "whisper"))
+        await agent.job
+        agent = create(tmp_path)
+        agent.player.state = state
+        agent.ledger = ledger
+        ledger.observe(
+            dict(t=300, seconds_without_progress=0, level=4, xp=0, quests=[], blockers=[])
+        )
+        planner = LocalQuestPlanner(sustained=True)
+        planner.adventure.advice = agent
+        for i in range(1, 10):
+            assert agent.search_region((1, None, "strand")).center == (-900, 20)
+            choice, _ = planner.choose(
+                state,
+                [],
+                {"approach_known_target": ("target", []), "talk": ("target", [])},
+                lambda name: STARTER_EFFECTS.get(name, ()),
+            )
+            assert choice.skill == "explore_for" and choice.inputs == {"target": "Strand"}
+            state["character"]["position"]["x"] -= 100
+            agent.attempted(None, "Strand")
+            status = "needs_replan" if i == 3 else "progress"
+            agent.result(
+                choice.skill, choice.inputs, status, [dict(kind="moved", status="verified")]
+            )
+            if i == 3:
+                agent = create(tmp_path)
+                agent.player.state = state
+                agent.ledger = ledger
+                planner.adventure.advice = agent
+                ledger.observe(
+                    dict(t=320, seconds_without_progress=0, level=4, xp=5, quests=[], blockers=[])
+                )
+            if i == 9:
+                state["character"]["location"] = dict(zone="Valley", subzone="Strand")
+            agent.ask(state)
+        assert not agent.directions and not agent.plans
+        assert agent.contacts["0xB"]["helped"] == 1
+
+    asyncio.run(run())
+
+
+def test_item_source_waypoint_retires_after_stalled_search_without_loot_credit(tmp_path):
+    async def run():
+        agent = create(tmp_path, (QUESTION, ""))
+        p = agent.player
+        p.state["quests"][1]["title"] = "Find pearls"
+        p.state["character"]["position"] = dict(x=0, y=0, z=0)
+        agent.ask(p.state)
+        await agent.job
+
+        async def interpret(messages):
+            return ModelReply(
+                json.dumps(
+                    dict(
+                        item="Pearl",
+                        source="Tide Crab",
+                        target="Tide Crab",
+                        point=dict(map=None, x=-120, y=200, z=3),
+                        actions=[],
+                        option=0,
+                    )
+                )
+            )
+
+        agent.interpreter = SimpleNamespace(complete=interpret)
+        await agent.hear(p.receive(REPLY + " Try -120 200 3.", "whisper"))
+        await agent.job
+        key, _, step = next(agent.suggestions(p.state))
+        assert step == dict(skill="explore_for", args=dict(target="Tide Crab"))
+        assert agent.search_region((1, 1, "tide crab")).center == (-120, 200)
+        agent.attempted(1, "Tide Crab")
+        for _ in range(6):
+            agent.selected(key, SimpleNamespace(skill=step["skill"], inputs=step["args"]), None)
+            agent.attempted(1, "Tide Crab")
+            agent.result("explore_for", step["args"], "needs_replan", [])
+        agent.ask(p.state)
+        assert not agent.plans and not agent.directions
+        assert not agent.verified and not agent.contacts["0xB"]["helped"]
+
+    asyncio.run(run())
+
+
+def test_shared_model_reports_specific_blocker_and_recipient():
+    from wowswarm.dashboard import shared_model
+
+    focus = dict(quest="Quest", subject="Camp", reason="missing_target")
+    row = dict(
+        phase="ask",
+        channel="whisper",
+        audience={"42": "Abby"},
+        help=True,
+        objective=dict(focus=focus),
+    )
+    assert shared_model.message(row) == ("Asking Abby", "Quest · Camp · missing target")
+    assert shared_model.blocker({}, ["bags_full"]) == "bags full"
+
+
+def test_expanded_evidence_keeps_multiple_targets_and_observed_service_providers(tmp_path):
+    from wowswarm.client.objects import UNIT_NPC_FLAG_VENDOR
+    from wowswarm.evaluation import peer_help
+    from wowswarm.runtime.memory import AgentMemory
+
+    memory = AgentMemory(tmp_path / "memory.sqlite", "0xA", tmp_path / "episodes")
+    player = Player()
+    player.state["nearby"] += [
+        dict(
+            type="creature",
+            name=name,
+            guid=guid,
+            entry=i,
+            position=dict(x=i, y=2, z=1),
+            npc_flags=flags,
+            alive=True,
+        )
+        for i, (name, guid, flags) in enumerate(
+            [("River House", "0xC", 2), ("Mina", "0xD", UNIT_NPC_FLAG_VENDOR)], 1
+        )
+    ]
+    memory.observe_snapshot(player.state)
+    agent = ItemAdvice(
+        player, lambda *a, **kw: None, tmp_path / "items.json", "test", memory=memory
+    )
+    assert {
+        m.context_length for m in (agent.backend, agent.chat, agent.helper, agent.interpreter)
+    } == {32768}
+    path = tmp_path / "decisions.jsonl"
+    path.write_text(
+        "\n".join(
+            json.dumps(
+                dict(
+                    t=i,
+                    kind="step",
+                    action="sell",
+                    args=dict(target=f"Seller {i}"),
+                    result="sale confirmed" * 40,
+                    status="done",
+                    effects=[dict(kind="sold", status="verified")],
+                )
+            )
+            for i in range(120)
+        )
+    )
+    from wowswarm.evaluation.quest_directions import places
+
+    assert {p["name"] for p in places(memory, "River House or Mina?")} >= {"River House", "Mina"}
+    records = peer_help.evidence(path, memory, "Is there a shop near River House?", "0xB")
+    assert len(json.dumps(dict(enumerate(records, 1)))) <= 22000
+    assert len({r["args"]["target"] for r in records if r.get("action") == "sell"}) > 14
+    assert next(r for r in records if r.get("name") == "Mina")["services"] == ["vendor"]
+    sighting = next(r for r in records if r.get("name") == "River House")
+    assert not agent._supports_answer("other", sighting, "I sold my stuff here.")
+
+
+def test_quest_report_outlives_chat_and_stays_unverified(tmp_path):
+    agent = create(tmp_path)
+    agent.reports["1/Pearl"] = "Tide Crab"
+    agent._save()
+    agent = create(tmp_path)
+    state = agent.player.state
+    planner = LocalQuestPlanner(sustained=True)
+    planner.adventure.advice = agent
+    offers = []
+    planner.adventure.candidates(
+        state,
+        {1: [{"kind": "item", "name": "Pearl", "entry": 3}]},
+        {},
+        {"tide crab": dict(map_id=1, position=dict(x=30, y=10, z=0))},
+        lambda name, args, *a, **kw: offers.append((name, args)),
+    )
+    assert ("approach_known_target", {"target": "tide crab"}) in offers
+    assert not agent.verified and not agent.leads

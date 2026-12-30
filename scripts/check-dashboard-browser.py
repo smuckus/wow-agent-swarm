@@ -132,7 +132,10 @@ def main():
         icons.mkdir()
         Image.new("RGBA", (64, 64), (170, 125, 55, 255)).save(icons / "jerky.png")
         (icons / "manifest.json").write_text(json.dumps({"9002": "jerky.png"}))
+        (icons / "abilities.json").write_text(json.dumps({"Heal Rank 1": "heal.png"}))
+        Image.new("RGBA", (64, 64), (50, 200, 130, 255)).save(icons / "heal.png")
         app.icon_dir = icons
+        app.ability_icons = app._load_icon_manifest(abilities=True)
         app.icon_manifest = app._load_icon_manifest()
 
         async def fake_bridge(reader, writer):
@@ -775,6 +778,26 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(overlay.locator("#action-detail strong")).to_have_text(["15"])
             expect(overlay.locator("#context-detail")).to_have_text("Waiting for a response")
 
+            expect(overlay.locator("#shared-status")).to_have_text("Idle")
+            scroller = overlay.locator("#telemetry-window")
+            viewport = scroller.bounding_box()
+            work = dict(
+                name="Otherplayer",
+                model="qwen3.8:27b",
+                task="Answering Alice",
+                detail="Where is the inn? <b>test</b> " * 6,
+                seconds=12,
+            )
+            overlay.route("**/api/shared-model", lambda route: route.fulfill(json=work))
+            expect(overlay.locator("#shared-title")).to_have_text("Shared 27B")
+            expect(overlay.locator("#shared-status")).to_have_text("In flight · 12s")
+            expect(overlay.locator("#shared-name")).to_have_text("Otherplayer")
+            expect(overlay.locator("#shared-task")).to_have_text("Answering Alice")
+            expect(overlay.locator("#shared-detail")).to_contain_text("<b>test</b>")
+            assert scroller.bounding_box() == viewport
+            overlay.unroute("**/api/shared-model")
+            expect(overlay.locator("#shared-status")).to_have_text("Idle")
+            expect(overlay.locator("#shared-name")).to_have_text("Last · Otherplayer")
             expect(overlay.locator("#gear-wear")).to_have_text("Avg durability —")
             expect(overlay.locator("#wallet")).to_have_text("—")
             funds = dict(money=12345, equipment_durability_pct=100)
@@ -818,29 +841,47 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(overlay.locator("#receipt")).to_contain_text("Interrupted by combat")
             expect(overlay.locator(".rail")).not_to_contain_text("0xF130")
             assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
-            expect(overlay.locator("#ranking-title")).to_have_text("Plan scores")
+            expect(overlay.locator(".work #ranking-title")).to_have_text("Plan scores")
             expect(overlay.locator("#rank-rows li")).to_have_count(3)
             expect(overlay.locator("#rank-rows li").nth(1)).to_contain_text("NE 30 yd")
             pick = overlay.locator("#rank-rows [data-selected=true]")
             expect(pick).to_contain_text("fight")
+            expect(overlay.locator("#rank-rows img")).to_have_count(0)
             plans = ranking
             ranking = dict(
                 source="combat",
                 rows=[
                     dict(rank=i, action=name, score=-i / 20, selected=i == 5)
-                    for i, name in [(1, "Autoattack"), (2, "Bolt"), (3, "Shock"), (5, "Heal")]
+                    for i, name in [
+                        (1, "Autoattack"),
+                        (2, "Bolt"),
+                        (3, "Shock"),
+                        (5, "Heal Rank 1"),
+                    ]
                 ],
             )
-            expect(overlay.locator("#ranking-title")).to_have_text("Combat scores")
-            expect(pick).to_contain_text("Heal")
+            expect(overlay.locator(".work #ranking-title")).to_have_text("Combat scores")
+            assert overlay.locator("#rank-rows").evaluate(
+                "el => el.getBoundingClientRect().bottom <= "
+                "el.closest('.work').getBoundingClientRect().bottom"
+            )
+            expect(pick).to_contain_text("Heal Rank 1")
+            expect(overlay.locator("#rank-rows img")).to_have_count(1)
+            expect(pick.locator("img")).to_be_visible()
+            assert pick.locator("img").evaluate("i => i.naturalWidth === 64 && i.width === 18")
             expect(pick).to_contain_text("-0.250")
             expect(overlay.locator("#rank-rows li")).to_have_count(4)
             assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            ranking["rows"][-1]["action"] = "Unknown Rank 1"
+            expect(pick).to_contain_text("Unknown Rank 1")
+            expect(pick.locator("img")).to_be_hidden()
+            ranking["rows"][-1]["action"] = "approach"
+            expect(pick.locator("img")).to_have_count(0)
             delayed = True
             expect(overlay.locator("#ranking")).to_be_hidden()
             delayed = False
             ranking = plans
-            expect(overlay.locator("#ranking-title")).to_have_text("Plan scores")
+            expect(overlay.locator(".work #ranking-title")).to_have_text("Plan scores")
             expect(overlay.locator("#wallet")).to_have_text("1g 23s 45c")
             expect(overlay.locator("#gear-wear")).to_have_text("Avg durability 100%")
             assert overlay.locator(".group-title").evaluate_all(
@@ -857,8 +898,8 @@ def run_browser(base, bridge_requests, dream_dir):
                 phase="Waiting for advice",
             )
             send_lifecycle(local=True, exchange=exchange)
-            expect(overlay.locator("#exchange-question")).to_have_text(exchange["question"])
-            expect(overlay.locator("#exchange-time")).to_contain_text("Waiting 3:")
+            expect(overlay.locator("#pending-question")).to_have_text(exchange["question"])
+            expect(overlay.locator("#pending-time")).to_contain_text("Waiting 3:")
             exchange.update(
                 answer="I looted a Pearl from a Tide Crab.",
                 received=time.time(),
@@ -869,8 +910,12 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(overlay.locator("#exchange-state")).to_have_text("Unverified lead")
             expect(overlay.locator("#action")).to_have_text("fight")
             assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            # Changing from one to two arguments must not move the scrolling viewport.
+            viewport = overlay.locator("#telemetry-window")
+            bounds = viewport.bounding_box()
             send_lifecycle(local=True, exchange=exchange, searching=True)
             expect(overlay.locator("#action")).to_have_text("explore for")
+            assert viewport.bounding_box() == bounds
             expect(overlay.locator("#action-detail small")).to_have_text(["target", "quest"])
             expect(overlay.locator("#action-detail strong")).to_have_text(
                 ["Kobold Vermin", "Kobold Camp Cleanup"]
@@ -878,7 +923,36 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(overlay.locator("#plan-detail")).to_contain_text("8 candidate plans")
             assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
             send_lifecycle(local=True)
-            expect(overlay.locator("#exchange")).to_be_hidden()
+            expect(overlay.locator("#action")).to_have_text("fight")
+            expect(overlay.locator("#pending")).to_be_hidden()
+            expect(overlay.locator("#exchange-answer")).to_have_text(exchange["answer"])
+            send_lifecycle(
+                local=True, exchange=dict(exchange, question="How far?", answer="", received=None)
+            )
+            expect(overlay.locator("#pending-question")).to_have_text("How far?")
+            expect(overlay.locator("#exchange-question")).to_have_text(exchange["question"])
+            expect(overlay.locator("#exchange-answer")).to_have_text(exchange["answer"])
+            expect(overlay.locator("#context")).to_be_visible()
+            expect(overlay.locator("#encounters")).to_be_visible()
+            # Live polls must not rewind the feed or displace the game and current skill.
+            frame = overlay.locator("#telemetry-window")
+            assert frame.evaluate("el => el.scrollHeight > el.clientHeight")
+            fixed = [
+                overlay.locator(key).bounding_box()
+                for key in ("#overlay .game-frame", ".work", "#session")
+            ]
+            overlay.wait_for_function(
+                """() => new DOMMatrix(getComputedStyle(
+                    document.querySelector('#telemetry-feed')).transform).m42 < -20""",
+                timeout=8000,
+            )
+            assert fixed == [
+                overlay.locator(key).bounding_box()
+                for key in ("#overlay .game-frame", ".work", "#session")
+            ]
+            send_lifecycle(local=True)
+            expect(overlay.locator("#pending")).to_be_hidden()
+            expect(overlay.locator("#exchange-answer")).to_have_text(exchange["answer"])
             funds.update(money=0, equipment_durability_pct=0)
             expect(overlay.locator("#wallet")).to_have_text("0g 0s 0c")
             expect(overlay.locator("#gear-wear")).to_have_text("Avg durability 0%")

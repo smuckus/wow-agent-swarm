@@ -194,12 +194,10 @@ def test_sustained_mode_rests_or_equips_using_current_character(state):
     state["character"].update(health=20, max_health=100)
     assert sustained(state).skill == "rest"
     state["character"].update(health=100)
-    item = dict(
-        entry=21, eligibility="eligible", stat_changes={"armor": 3}, call={"action": "equip"}
-    )
+    item = dict(entry=21, eligibility="eligible", adds_slots=6, call={"action": "equip"})
     state["equipment_options"] = [item | dict(eligibility="blocked", entry=20), item]
     assert sustained(state).inputs == dict(item=21)
-    item["stat_changes"]["armor"] = -4
+    item["eligibility"] = "unverified"
     assert sustained(state).skill == "move_by_bearing"
     state["character"].update(mana=10, max_mana=100)
     state["consumables"] = [dict(entry=18, effect="Drink", call={"action": "rest"})]
@@ -217,6 +215,7 @@ def test_sustained_only_binds_quest_drop_on_actual_gain(state):
     )
     corpse = dict(type="creature", name="Crab", alive=False, lootable=True, guid="0xF", distance=2)
     state["nearby"] = [corpse]
+    state["storage_capacity"] = dict(free_slots=0)  # coins and existing stacks still fit
     action = sustained(state, planner)
     assert action.skill == "loot" and action.inputs == {"target": "0xF"}
     agent = planner.adventure
@@ -305,6 +304,8 @@ def test_sustained_services_require_observed_offers_and_eligible_goods(state):
     state["inventory"] = [junk]
     assert sustained(state).inputs == dict(target="Smith", item="0xC", count=2)
     junk["category"] = "Quest"
+    assert sustained(state).skill == "sell"
+    junk["sell_price"] = 0
     assert sustained(state).skill != "sell"
 
 
@@ -638,8 +639,9 @@ def test_reward_can_require_more_than_one_free_slot(state):
     planner.adventure.observe_result(
         "turn_in", args, state, state, "needs_replan", "inventory_full"
     )
-    assert choose(state, entries, planner=planner)[0].skill == "sell"
-    assert choose(state, planner=planner)[0].skill == "sell"
+    _, choices = choose(state, entries, planner=planner)
+    assert any(b["reason"] == "reward_needs_space" for b in planner.adventure.blockers)
+    assert {"turn_in", "sell", "talk"} <= {o["steps"][0]["action"] for o in choices}
     state["storage_capacity"]["free_slots"] = 2
     assert choose(state, entries, planner=planner)[0].skill == "turn_in"
 
@@ -849,3 +851,242 @@ def test_rare_item_retries_survive_misses_and_measure_frequency(state):
                 model.learn(sample)
     _, plans = choose(state, planner=planner, model=model)
     assert plans[0]["objectives"][0]["rate"] == 0.1
+
+
+def test_equipment_tradeoff_follows_private_encounters_in_either_direction(state):
+    from wowswarm.runtime.commitment import COMMIT
+    from wowswarm.runtime.loadout import loadout
+
+    heavy = dict(name="Heavy", entry=11, slot_name="chest", resistances=[45])
+    light = dict(name="Light", entry=12, slot_name="chest", resistances=[10], stat_bonuses=[(7, 5)])
+    state.update(
+        equipment=[heavy],
+        inventory=[light],
+        equipment_options=[
+            dict(
+                entry=12,
+                slots=["chest"],
+                eligibility="eligible",
+                call={"action": "equip"},
+                stat_changes={"armor": -35, "stamina": 5},
+            )
+        ],
+    )
+
+    def plan(model):
+        planner = LocalQuestPlanner(sustained=True)
+        selected, _ = choose(state, planner=planner, model=model)
+        return selected, planner.adventure.context.get("equipment_comparison", [])
+
+    model = OutcomeModel()
+    # Even successful inventory actions and old encounters without tooltips
+    # don't say what wearing an item does.
+    model.learn(Example("skill:equip", {}, dict(effect=1, xp=100)))
+    model.learn(Example(COMMIT, {}, dict(death=1)))
+    assert plan(model)[0].skill != "equip"
+    for better, worse in [(heavy, light), (light, heavy)]:
+        model = OutcomeModel()
+        for _ in range(4):
+            model.learn(
+                Example(COMMIT, loadout([better]), dict(xp=30, seconds=5, health_change=-0.1))
+            )
+            model.learn(
+                Example(COMMIT, loadout([worse]), dict(xp=30, seconds=30, health_change=-0.6))
+            )
+        selected, options = plan(model)
+        assert all(o["trials"] == 4 and not o["exploration"] for o in options)
+        assert options[0]["predicted"]["seconds"] < options[1]["predicted"]["seconds"]
+        if better is light:
+            assert selected.skill == "equip" and selected.inputs == dict(item=12, slot="chest")
+        else:
+            assert selected.skill != "equip"
+    assert plan(OutcomeModel())[0].skill != "equip"
+    state["equipment_options"][0]["eligibility"] = "blocked"
+    assert plan(model)[0].skill != "equip"
+
+
+def test_equipment_explores_a_tradeoff_then_waits_for_a_fight(state):
+    from wowswarm.runtime.commitment import COMMIT
+    from wowswarm.runtime.loadout import loadout
+
+    model = OutcomeModel()
+    one = dict(name="A", entry=1, slot_name="boots", resistances=[10])
+    two = dict(name="B", entry=2, slot_name="boots", stat_bonuses=[(3, 1)])
+    model.learn(Example(COMMIT, loadout([one]), dict(xp=50, seconds=8)))
+    for old, new in ((one, two), (two, one)):
+        state.update(
+            equipment=[old],
+            inventory=[new],
+            equipment_options=[
+                dict(
+                    entry=new["entry"],
+                    slots=["boots"],
+                    eligibility="eligible",
+                    call={"action": "equip"},
+                )
+            ],
+        )
+        selected, _ = choose(state, planner=LocalQuestPlanner(sustained=True), model=model)
+        assert (selected.skill == "equip") == (old is one)
+
+
+def test_loadout_models_both_hands_and_ring_destinations(state):
+    from wowswarm.runtime.loadout import swaps
+
+    state["equipment"] = [
+        dict(name="Shield", slot_name="off_hand", resistances=[40]),
+        dict(name="Ring", slot_name="ring1", stat_bonuses=[(7, 1)]),
+    ]
+    state["inventory"] = [
+        dict(
+            name="Two handed", entry=1, inventory_type=17, weapon_delay_ms=2000, damage=[(8, 12, 0)]
+        ),
+        dict(
+            name="One handed", entry=2, inventory_type=13, weapon_delay_ms=1000, damage=[(2, 4, 0)]
+        ),
+        dict(name="Other ring", entry=3, inventory_type=11, stat_bonuses=[(7, 2)]),
+    ]
+    state["equipment_options"] = [
+        dict(entry=i, slots=slots, eligibility="eligible", call={"action": "equip"})
+        for i, slots in enumerate((["main_hand"], ["main_hand", "off_hand"], ["ring1", "ring2"]), 1)
+    ]
+    result = {(a["item"], a["slot"]): g for a, g in swaps(state)}
+    assert len(result) == 4
+    assert result[1, "main_hand"]["gear_armor"] == 0
+    assert result[1, "main_hand"]["gear_main_hand_dps"] == 5
+    assert result[2, "main_hand"]["gear_armor"] == 40
+    assert result[3, "ring1"]["gear_stamina"] == 2
+    assert result[3, "ring2"]["gear_stamina"] == 3
+    state["spellbook"] = [dict(id=674)]
+    assert any(a["slot"] == "off_hand" and g["gear_off_hand_dps"] == 3 for a, g in swaps(state))
+
+
+def test_both_distances_compete_and_unproductive_moves_can_be_declined(state):
+    import time
+
+    from wowswarm.runtime.consequences import bearing_context, context
+
+    state["character"].update(position=dict(x=0, y=0, z=0))
+    planner = LocalQuestPlanner(sustained=True)
+    model = OutcomeModel()
+    steps = [dict(heading="N", yards=d) for d in (30, 12)]
+    model.learn(Example("action:move_to", {}, dict(arrived=1), location=(1, 30, 0, 0)))
+    planner.probe_cache = ((1, (0, 0, 0)), steps, time.monotonic(), {})
+
+    def pick():
+        return planner.choose(
+            state, [], {}, lambda k: STARTER_EFFECTS.get(k, ()), model, require_routes=True
+        )
+
+    selected, opts = pick()
+    assert selected.inputs == steps[1]
+    assert opts[1]["movement"]["novel_yards"] == 0
+    for args in steps:
+        inputs = (
+            features(state)
+            | context(state, "skill:move_by_bearing", args)
+            | bearing_context(state, args, model)[0]
+        )
+        model.learn(Example("skill:move_by_bearing", inputs, dict(death=1)))
+    assert pick() == (None, [])
+    assert planner.adventure.context["declined_plan"]["score"] < 0
+
+
+def test_failed_equipment_exploration_is_specific_to_item_and_slot(state):
+    from wowswarm.evaluation.local_adventuring import equipment_comparison
+    from wowswarm.runtime.commitment import COMMIT
+    from wowswarm.runtime.consequences import context
+    from wowswarm.runtime.loadout import loadout
+
+    model = OutcomeModel()
+    state.update(
+        equipment=[dict(name="Worn", entry=1, slot_name="ring1", resistances=[5])],
+        inventory=[dict(name="New", entry=2, stat_bonuses=[(3, 1)])],
+        equipment_options=[
+            dict(
+                entry=2, slots=["ring1", "ring2"], eligibility="eligible", call={"action": "equip"}
+            )
+        ],
+    )
+    model.learn(Example(COMMIT, loadout(state["equipment"]), dict(xp=30)))
+    failed = dict(item=2, slot="ring1")
+    inputs = features(state) | context(state, "skill:equip", failed)
+    for _ in range(20):
+        model.learn(Example("skill:equip", inputs, {"effect:equipped": 0}))
+    opts = {r["args"]["slot"]: r for r in equipment_comparison(state, model) if r["args"]}
+    assert opts["ring1"]["execution_probability"] < 0.1
+    assert opts["ring2"]["execution_probability"] == 1
+    assert opts["ring1"]["exploration"] < opts["ring2"]["exploration"]
+
+
+def test_two_hand_swap_releases_only_one_bag_slot():
+    from wowswarm.client.item_context import equipment_options
+
+    carried = [dict(name="Two handed", entry=3, inventory_type=17, guid="c")]
+    equipped = [
+        dict(name="Sword", slot_name="main_hand", guid="a"),
+        dict(name="Shield", slot_name="off_hand", guid="b"),
+    ]
+
+    def check(slots):
+        return equipment_options(carried, equipped, dict(free_slots=slots), {}, {}, [])[0]
+
+    assert check(0)["eligibility"] == "blocked"
+    assert check(1)["eligibility"] != "blocked"
+    equipped.pop()
+    assert check(0)["eligibility"] != "blocked"
+
+
+def test_quest_forecast_learns_instead_of_timing_out_old_work(state):
+    from wowswarm.runtime.objective_outcomes import quest_inputs, reward_inputs
+
+    model = OutcomeModel()
+    state["character"]["level"] = 8
+    entries = []
+    for q, level, xp in [(1, 2, 20), (2, 8, 150)]:
+        state["quests"][q] = dict(title=str(q), objective_text="Return", quest_level=level)
+        state["quest_log"][q] = dict(complete=True)
+        entries.append(dict(action="turn_in", target="Officer", quest=q))
+        for _ in range(10):
+            model.learn(Example("quest:reward", reward_inputs(state["quests"][q], 8), dict(xp=xp)))
+            model.learn(Example("quest:attempt:turn_in", quest_inputs(state, q, 0), dict(credit=1)))
+    assert choose(state, entries, model=model)[0].inputs["quest"] == 2
+    model.quest_seconds[2] = 500
+    for _ in range(12):
+        model.learn(Example("quest:attempt:turn_in", quest_inputs(state, 2, 500), dict(credit=0)))
+    chosen, options = choose(state, entries, model=model)
+    assert chosen.inputs["quest"] == 1
+    assert options[1]["quest_forecast"][0]["active_seconds"] == 500
+    assert choose(state, entries[1:], model=model)[0].inputs["quest"] == 2
+
+
+def test_carried_objective_unlocks_turn_in_bindings_without_server_bit(state):
+    from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
+    from wowswarm.evaluation.local_bindings import bindings
+    from wowswarm.evaluation.quest_directions import objectives
+
+    state["quest_log"][7] = dict(complete=False, counts=[0, 0, 0, 0])
+    state["quests"][7] = dict(
+        title="Parcel",
+        objective_text="Bring two shells to Guide.",
+        objectives=[dict(required_item_id=123, required_item_count=2, inventory_count=2)],
+    )
+    state["inventory"] = [dict(entry=123, count=2)]
+    seen = {"guide": dict(map_id=state["character"]["map_id"], npc_flags=UNIT_NPC_FLAG_QUESTGIVER)}
+    _, _, keys = bindings(state, seen, {}, [])
+    ranked, _, _ = bindings(state, seen, dict.fromkeys(keys, 1.0), [])
+    assert ranked[7][1]["skill"] == "turn_in"
+    assert next(objectives(state, {}))[1]["step"] == "turn-in"
+    assert not state["quest_log"][7]["complete"]
+    state["inventory"][0]["count"] = 1
+    assert 7 not in bindings(state, seen, dict.fromkeys(keys, 1.0), [])[0]
+
+
+def test_reacquiring_a_target_is_not_itself_progress():
+    from wowswarm.evaluation.starter_tactics import value
+
+    model = OutcomeModel()
+    for _ in range(16):
+        model.learn(Example("look", {}, dict(found=1, seconds=4, work=0, work_30s=0)))
+        model.learn(Example("talk", {}, dict(seconds=1, work=0, work_30s=1)))
+    assert value(model.predict("look", {})) < 0 < value(model.predict("talk", {}))

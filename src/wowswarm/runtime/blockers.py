@@ -258,7 +258,7 @@ def ground_brief(brief, snapshot, skills):
     if not brief:
         return None
     recent = brief["recent"]
-    issue_titles = {q["quest"] for q in brief["questions"] if q["quest"]}
+    priority = {q["quest"]: i for i, q in enumerate(reversed(brief["questions"]), 1) if q["quest"]}
     quests = []
     for qid in snapshot["quest_log"]:
         info = snapshot["quests"].get(qid, {})
@@ -272,15 +272,18 @@ def ground_brief(brief, snapshot, skills):
         )
         quests.append(
             (
-                (relevant, title in issue_titles),
+                # Preserve the question being translated even if recent steps
+                # mention three other quests.
+                (priority.get(title, 0), relevant),
                 dict(
                     title=title[:80],
                     quest_log_complete=snapshot["quest_log"][qid].get(
                         "quest_log_complete", snapshot["quest_log"][qid].get("complete")
                     ),
-                    objective=objective[:320],
-                    details=details[:640],
-                    truncated=len(objective) > 320 or len(details) > 640,
+                    objective=objective[:2048],
+                    details=details[:4096],
+                    truncated=len(objective) > 2048 or len(details) > 4096,
+                    remaining_counters=info.get("remaining_counters"),
                 ),
             )
         )

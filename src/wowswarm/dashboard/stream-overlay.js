@@ -32,6 +32,77 @@ function pageOf(values, size) {
   return { values: values.slice(page * size, (page + 1) * size), page, pages };
 }
 
+// Keep the live controls stationary. The details move at a constant reading
+// speed, independent of how many sections the camera target has populated.
+function scrollTelemetry() {
+  const frame = $("telemetry-window");
+  const feed = $("telemetry-feed");
+  const marker = $("scroll-position");
+  const speed = 18; // CSS pixels per second
+  const pause = 3500;
+  const fade = 350;
+  let offset = 0, limit = 0, scale = 0, sections = [];
+  let last = performance.now(), start = last + pause, bottom = null;
+  let camera;
+
+  function measure() {
+    const height = frame.clientHeight;
+    const total = feed.offsetHeight;
+    const next = [...feed.children].filter(el => el.offsetHeight)
+      .map(el => ({ el, top: el.offsetTop }));
+    // Preserve the first visible section if a panel above it grows or disappears.
+    const anchor = sections.findLast(row => row.top <= offset);
+    const current = anchor && next.find(row => row.el === anchor.el);
+    if (limit && current && offset > 0) offset += current.top - anchor.top;
+    sections = next;
+    const overflow = Math.max(0, total - height);
+    if (camera !== target || !limit || !overflow) {
+      camera = target;
+      start = performance.now() + pause;
+      offset = 0;
+      bottom = null;
+    }
+    limit = overflow;
+    offset = Math.min(limit, Math.max(0, offset));
+    if (offset < limit) bottom = null;
+    scale = total ? height / total : 0;
+    marker.hidden = !limit;
+    marker.style.height = height * scale + "px";
+  }
+
+  function tick(now) {
+    const elapsed = Math.max(0, Math.min(now - last, 100));
+    last = now;
+    let opacity = 1;
+    if (limit && now >= start) {
+      offset = Math.min(limit, offset + elapsed * speed / 1000);
+      if (offset === limit) {
+        bottom ??= now;
+        const reset = now - bottom - pause;
+        if (reset > 0) opacity = Math.max(0, 1 - reset / fade);
+        if (reset >= fade) {
+          offset = 0;
+          start = now + pause;
+          bottom = null;
+        }
+      }
+    } else if (limit) {
+      opacity = Math.min(1, Math.max(0, (now - start + pause) / fade));
+    }
+    feed.style.opacity = opacity;
+    feed.style.transform = `translateY(${-offset}px)`;
+    marker.style.transform = `translateY(${offset * scale}px)`;
+    requestAnimationFrame(tick);
+  }
+
+  const resize = new ResizeObserver(measure);
+  resize.observe(frame);
+  resize.observe(feed);
+  requestAnimationFrame(tick);
+  return measure;
+}
+const measureFeed = scrollTelemetry();
+
 function updateMeter(id, title, value, maximum) {
   const meter = $(id);
   meter.hidden = !Number.isFinite(value) || !Number.isFinite(maximum) || maximum <= 0;
@@ -66,7 +137,7 @@ function showArguments(args, character, choice) {
     }
     if (/^0x[\da-f]+$/i.test(value)) value = "#" + value.slice(2).slice(-6);
     const row = element("span", "", "argument");
-    row.append(element("small", label(key)), element("strong", value, "truncate"));
+    row.append(element("small", label(key)), element("strong", value));
     rows.push(row);
   }
   $("action-detail").replaceChildren(...rows);
@@ -109,37 +180,42 @@ function contextNote(life, local, thinking) {
   return ["", "", ""];
 }
 
-function updateExchange(data) {
-  const now = Date.now() / 1000;
-  const visible = Boolean(data?.question && data.expires > now);
-  $("exchange").hidden = !visible;
-  $("overlay").dataset.exchange = String(visible);
-  if (!visible) return;
+function updateExchange(id, data) {
+  $(id).hidden = !data?.question;
+  if (!data?.question) return;
   const outgoing = data.direction === "outgoing";
-  const elapsed = Math.max(0, Math.floor((data.received || now) - data.sent));
+  const elapsed = Math.max(0, Math.floor((data.received || Date.now() / 1000) - data.sent));
   const clock = Math.floor(elapsed / 60) + ":" + String(elapsed % 60).padStart(2, "0");
-  $("exchange-peer").textContent = data.channel === "say" && !data.peer
+  $(id + "-peer").textContent = data.channel === "say" && !data.peer
     ? "Nearby chat" : (outgoing ? "Asked " : "From ") + data.peer;
-  $("exchange-time").textContent = (data.received ? "Reply in " : "Waiting ") + clock;
-  $("exchange-question").textContent = data.question;
-  $("exchange-answer").textContent = data.answer || "";
-  $("exchange-state").textContent = [data.phase, data.delay_label].filter(Boolean).join(" · ");
+  $(id + "-time").textContent = (data.answer ? "Reply in " : "Waiting ") + clock;
+  $(id + "-question").textContent = data.question;
+  if (id === "exchange") $("exchange-answer").textContent = data.answer || "";
+  $(id + "-state").textContent = [data.phase, data.delay_label].filter(Boolean).join(" · ");
+}
+
+// Keep the same image through telemetry refreshes while the selection holds.
+let abilityIcon;
+function selectedIcon(action) {
+  if (abilityIcon?.dataset.action !== action) {
+    const icon = element("img");
+    icon.alt = "";
+    icon.dataset.action = action;
+    icon.hidden = true;
+    icon.onload = () => { icon.hidden = false; };
+    icon.src = "/api/ability-icons/" + encodeURIComponent(action);
+    abilityIcon = icon;
+  }
+  return abilityIcon;
 }
 
 function updateRanking(character) {
   const panel = $("ranking");
   const ranking = character?.stale ? null : character?.ranking;
   panel.hidden = !ranking?.rows?.length;
-  $("overlay").dataset.ranked = String(!panel.hidden);
   if (panel.hidden) {
     $("rank-rows").replaceChildren();
     return;
-  }
-  const consult = $("consultation");
-  if (!consult.hidden && consult.dataset.replay !== "true") {
-    if (panel.parentElement !== consult) consult.prepend(panel);
-  } else if (panel.parentElement === consult) {
-    document.querySelector(".rail .work").after(panel);
   }
   $("ranking-title").textContent = ranking.source === "combat" ? "Combat scores" : "Plan scores";
   const probe = ranking.source === "combat" && !ranking.rows[0].selected;
@@ -147,7 +223,10 @@ function updateRanking(character) {
   $("rank-rows").replaceChildren(...ranking.rows.map(choice => {
     const row = element("li");
     row.dataset.selected = String(choice.selected);
-    const title = element("span", label(choice.action), "truncate");
+    const title = element("span", label(choice.action));
+    if (ranking.source === "combat" && choice.selected && choice.action !== "approach") {
+      title.prepend(selectedIcon(choice.action));
+    }
     if (choice.detail) title.append(element("small", " · " + choice.detail));
     row.append(element("b", String(choice.rank)), title,
       element("strong", choice.score.toFixed(3)));
@@ -157,7 +236,9 @@ function updateRanking(character) {
 
 function updateLoop(character, state) {
   const life = character?.lifecycle || {};
-  updateExchange(life.correspondence);
+  const chat = life.correspondence;
+  updateExchange("pending", !chat?.answer && chat?.expires > Date.now() / 1000 ? chat : null);
+  updateExchange("exchange", life.last_conversation || (chat?.answer && chat));
   const plan = life.plan || {};
   const choice = life.local_plan?.time != null ? life.local_plan : null;
   const active = life.active_skills?.at(-1);
@@ -193,6 +274,8 @@ function updateLoop(character, state) {
   }
   $("plan-detail").textContent = meta;
   const outcome = $("receipt");
+  $("last-step").hidden = !last && !meta;
+  $("objective").hidden = !$("goal").textContent;
   outcome.textContent = last ? ["Last " + label(last.title), clean(last.detail) || label(last.status)].filter(Boolean).join(" · ") : "";
   outcome.dataset.failed = String(Boolean(last?.status && !["done", "progress"].includes(last.status)));
 
@@ -213,7 +296,7 @@ function updateLoop(character, state) {
 }
 
 function updateEncounters(encounters) {
-  const rows = (encounters?.recent || []).slice(-2).reverse();
+  const rows = [...(encounters?.recent || [])].reverse();
   $("encounters").hidden = !rows.length;
   $("encounter-count").textContent = Number.isInteger(encounters?.completed)
     ? `${encounters.completed} recorded` : "";
@@ -227,15 +310,14 @@ function updateEncounters(encounters) {
       outcome.additional_attackers ? `+${outcome.additional_attackers} ${outcome.additional_attackers === 1 ? "attacker" : "attackers"}` : "",
       ...(outcome.progress || []).slice(0, 1).map(item => item === "xp_gained" ? "XP" : label(item)),
     ].filter(Boolean);
-    row.append(element("strong", title), element("p", facts.join(" · "), "truncate"));
+    row.append(element("strong", title), element("p", facts.join(" · ")));
     return row;
   }));
 }
 
 function updateQuests(quests, inventory) {
-  const currentPage = pageOf(quests, 2);
   $("quest-count").textContent = quests.length ? `${quests.length} tracked` : "";
-  $("quest-rows").replaceChildren(...currentPage.values.map(quest => {
+  $("quest-rows").replaceChildren(...quests.map(quest => {
     const row = element("li", "", "quest");
     const objectives = questProgressRows(quest, inventory);
     const next = objectives.find(objective => !objective.complete);
@@ -328,6 +410,8 @@ function showConsultation(data) {
   const panel = $("consultation");
   panel.hidden = !data;
   if (!data) return;
+  if (data.replay && panel.parentElement !== $("overlay")) $("overlay").append(panel);
+  if (!data.replay && panel.parentElement !== $("telemetry-feed")) $("context").before(panel);
   panel.dataset.replay = data.replay;
   $("consult-label").textContent = data.replay ? "Recorded gameplay · Replay" : "Live consultation";
   $("consult-model").textContent = data.model;
@@ -344,7 +428,7 @@ function showConsultation(data) {
       element("strong", read.request), element("p", read.result));
     return row;
   });
-  $("consult-reads").replaceChildren(...rows.slice(data.replay ? -5 : -2));
+  $("consult-reads").replaceChildren(...rows);
   $("consult-phase").textContent = {
     investigating: "Investigating", summarizing: "Reviewing evidence",
     advice: "Suggested next test", failed: "Session ended"
@@ -352,6 +436,36 @@ function showConsultation(data) {
   $("consult-answer").textContent = data.advice || (rows.length
     ? "Reviewing the returned records…" : "Reading the stall report…");
 }
+
+// This slot belongs to the entire fleet, independent of the camera and replay panels.
+let recent, lastSeen;
+async function refreshSharedModel() {
+  try {
+    const active = await get("/api/shared-model");
+    if (active) {
+      recent = active;
+      lastSeen = performance.now();
+    }
+    if (performance.now() - lastSeen > 15000) recent = null;
+    const size = recent?.model?.match(/\d+(?:\.\d+)?b\b/i)?.[0].toUpperCase();
+    $("shared-title").textContent = size ? `Shared ${size}` : "Shared model";
+    $("shared-model").classList.toggle("busy", !!active);
+    $("shared-status").textContent = active ? `In flight · ${seconds(active.seconds)}` : "Idle";
+    $("shared-name").textContent = recent
+      ? (active ? "" : "Last · ") + recent.name : "Waiting for a request";
+    $("shared-task").textContent = recent?.task || "";
+    $("shared-detail").textContent = recent?.detail || "Blockers and chat from all characters";
+  } catch {
+    recent = null;
+    $("shared-model").classList.remove("busy");
+    $("shared-status").textContent = "Unavailable";
+    $("shared-name").textContent = $("shared-task").textContent = $("shared-detail").textContent = "";
+  } finally {
+    setTimeout(refreshSharedModel, 500);
+  }
+}
+
+refreshSharedModel();
 
 async function refresh() {
   try {
@@ -382,6 +496,7 @@ async function refresh() {
     showConsultation(null);
     render(null, "Awaiting telemetry");
   } finally {
+    measureFeed();
     setTimeout(refresh, $("vision").hidden ? 1200 : 300);
   }
 }

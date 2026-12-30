@@ -16,7 +16,13 @@ from wowswarm.runtime.context import learned_directions
 from wowswarm.runtime.exposure import rest_interruption
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.services import search_contact as search_target
-from wowswarm.runtime.spatial import dot_location, in_area
+from wowswarm.runtime.spatial import (
+    EXPLORATION_HEADINGS,
+    HEADINGS,
+    dot_location,
+    in_area,
+    scout_endpoint,
+)
 
 RADIUS = 130.0
 PARTIAL_APPROACH = "Path ended short of the target and sight was lost."
@@ -27,7 +33,6 @@ SCOUT_OFF_MESH = "no navigation mesh near that scout point"
 EXPLORATION_GROUND_SEARCH = (4.0, 4.0, 10.0)
 EXPLORATION_MAX_PATH_YARDS = 150.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
-HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
 ROAD_FOLLOW_SKILL = {
     "description": "Stay on a nearby road and follow it in the direction of travel.",
     "input_schema": {
@@ -41,17 +46,6 @@ ROAD_FOLLOW_SKILL = {
     "expected_effects": ("character traverses part of the visible road",),
     "tags": ("movement", "explore"),
 }
-EXPLORATION_HEADINGS = {
-    **HEADINGS,
-    "NNE": -22.5,
-    "ENE": -67.5,
-    "ESE": -112.5,
-    "SSE": -157.5,
-    "SSW": 157.5,
-    "WSW": 112.5,
-    "WNW": 67.5,
-    "NNW": 22.5,
-}
 SLOT_REFERENCE = {
     "type": ["integer", "string"],
     "enum": [*range(len(EQUIPMENT_SLOT_NAMES)), *EQUIPMENT_SLOT_NAMES],
@@ -61,12 +55,6 @@ NAME_OR_ID = {"type": ["integer", "string"], "minimum": 1, "minLength": 1}
 
 def coordinates(position: dict) -> tuple[float, float, float]:
     return position["x"], position["y"], position["z"]
-
-
-def scout_endpoint(position, heading, yards):
-    x, y, z = position
-    angle = math.radians(EXPLORATION_HEADINGS[heading])
-    return x + yards * math.cos(angle), y + yards * math.sin(angle), z
 
 
 def matches(snapshot: dict, name: str) -> list[dict]:
@@ -388,7 +376,6 @@ class QuestSkills:
             return action_result(moved, "arrived")
         if unit := visible(ctx.snapshot(radius=RADIUS), target, alive=True):
             return await self._approach(ctx, unit)
-        self.sightings.pop(key, None)
         return SkillResult(
             "needs_replan", f"{target} was not visible at its last observed position"
         )
@@ -1030,24 +1017,43 @@ class QuestSkills:
                 if not (opened["items"] or opened.get("gold")):
                     continue
                 stored = 0
+                failures = []
                 for row in opened["items"]:
                     if reason := slot_blocker(row.get("slot_type", 0)):
                         last_reason = reason
                         continue
                     result = await ctx.action("loot_item", row["slot"])
-                    if result["result"] != "stored":
+                    if result["result"] == "stored":
+                        stored += 1
+                        continue
+                    # A rejected slot does not invalidate the other slots or money.
+                    # Stop on an unknown outcome or loss of the original window.
+                    reason = result.get("reason") or result["result"]
+                    if reason in {
+                        "timeout",
+                        "no_loot_window",
+                        "loot_window_changed",
+                        "server_released",
+                    }:
                         if stored:
-                            reason = result.get("reason") or result["result"]
                             return SkillResult("progress", f"stored {stored} loot slots; {reason}")
                         return action_result(result, "stored")
-                    stored += 1
+                    failures.append(reason)
+                collected = False
                 if opened.get("gold"):
                     coins = await ctx.action("loot_money")
-                    if coins["result"] != "collected" and stored:
+                    collected = coins["result"] == "collected"
+                    if not collected:
+                        failures.append(coins.get("reason") or coins["result"])
+                if failures:
+                    reason = ", ".join(dict.fromkeys(failures))
+                    if stored or collected:
+                        money = f", {opened['gold']} copper" if collected else ""
                         return SkillResult(
-                            "progress",
-                            f"stored {stored} loot slots; {coins.get('reason') or coins['result']}",
+                            "progress", f"stored {stored} loot slots{money}; {reason}"
                         )
+                    return SkillResult("needs_replan", reason)
+                if collected:
                     return action_result(coins, "collected")
                 if not stored:
                     return SkillResult("needs_replan", last_reason)

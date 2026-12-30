@@ -68,16 +68,20 @@ def stats(player):
     }
 
 
-async def bout(client, player, admin, site, entry, skills, abilities):
+async def bout(client, player, admin, site, entry, skills, abilities, history=None):
     async with matched_opponent(client, player, admin, entry, site) as (guid, unit):
         ctx = Context(player, guid)
         snap = player.snapshot()
         start = stats(player)
         assert start["level"] == 9
+        if history:
+            history.start(str(guid), None, "skill:fight", "starter", ctx.inputs, snap)
         now = time.monotonic()
         result = await skills.fight(ctx, abilities=abilities)
         elapsed = time.monotonic() - now
         await asyncio.sleep(0.4)
+        if history:
+            history.end(str(guid), "skill_completed", result=result.status)
         end = stats(player)
         events = player.events(
             ("spell_launched", "spell_damage", "melee", "xp_gained", "spell_heal"),
@@ -123,7 +127,10 @@ async def bout(client, player, admin, site, entry, skills, abilities):
     if end["alive"] and credit:
 
         def recovered():
-            me = player.snapshot()["character"]
+            snapshot = player.snapshot()
+            if history and history.commitment:
+                history.follow(snapshot)
+            me = snapshot["character"]
             return (
                 not me["in_combat"]
                 and me["health"] == me["max_health"]
@@ -131,21 +138,16 @@ async def bout(client, player, admin, site, entry, skills, abilities):
             )
 
         assert await client.wait_until(recovered, timeout=100), stats(player)
+    if history:
+        history.follow(player.snapshot())
     row["recovery"] = round(time.monotonic() - recovery, 3)
     return row
 
 
-@pytest.mark.parametrize("class_", BOOKS)
-@pytest.mark.parametrize("arm", LANES)
-def test_local_abilities(arm, class_, settings, world, db, eventually, query, temp_account, gm):
-    if not os.getenv("WOWSWARM_ABILITY_RESULTS"):
-        pytest.skip("Opt in on the isolated realm with WOWSWARM_ABILITY_RESULTS")
-    assert settings.host == settings.world_host == "127.0.0.2"
-    assert os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
-    site = (800 + 160 * list(BOOKS).index(class_), LANES[arm], -29.55)
+async def setup_lane(
+    new_client, class_, site, db, eventually, query, temp_account, gm, load_items=None
+):
     race, spells = BOOKS[class_]
-    folder = Path(os.environ["WOWSWARM_ABILITY_RESULTS"]) / f"{class_}-{arm}"
-    folder.mkdir(parents=True, exist_ok=False)
 
     def prepare(name):
         guid = eventually("characters", "SELECT guid FROM characters WHERE name=%s", name)[0][
@@ -168,39 +170,58 @@ def test_local_abilities(arm, class_, settings, world, db, eventually, query, te
                 [(guid, s) for s in (95, 43 if class_ == "warrior" else 136)],
             )
 
-    async def run(new_client):
-        client = await new_client(race=race, class_=class_, before_login=prepare)
-        player = PlayerAPI(client)
-        assert set(spells) <= set(client.spells)
-        account = temp_account()
-        gm.execute(f"account set gmlevel {account} 4")
-        await asyncio.to_thread(
-            eventually,
-            "realmd",
-            "SELECT a.id FROM account a JOIN account_access aa ON aa.id=a.id "
-            "WHERE a.username=%s AND aa.gmlevel=4",
-            account,
+        if load_items:
+            load_items(name, guid)
+
+    client = await new_client(race=race, class_=class_, before_login=prepare)
+    player = PlayerAPI(client)
+    assert set(spells) <= set(client.spells)
+    account = temp_account()
+    gm.execute(f"account set gmlevel {account} 4")
+    await asyncio.to_thread(
+        eventually,
+        "realmd",
+        "SELECT a.id FROM account a JOIN account_access aa ON aa.id=a.id "
+        "WHERE a.username=%s AND aa.gmlevel=4",
+        account,
+    )
+
+    def place(name):
+        query(
+            "characters",
+            "UPDATE characters SET map=%s,position_x=%s,position_y=%s,position_z=%s WHERE name=%s",
+            MAP,
+            *site,
+            name,
         )
 
-        def place(name):
-            query(
-                "characters",
-                "UPDATE characters SET map=%s,position_x=%s,position_y=%s,position_z=%s "
-                "WHERE name=%s",
-                MAP,
-                *site,
-                name,
-            )
+    admin = await new_client(account=account, before_login=place)
+    await admin.say(".gm on")
+    await admin.say(".gm visible off")
+    assert await admin.wait_until(
+        lambda: any(
+            e.get("message", "").startswith("You are now invisible")
+            for e in admin.journal.query(("chat",))
+        ),
+        5,
+    )
+    return client, player, admin
 
-        admin = await new_client(account=account, before_login=place)
-        await admin.say(".gm on")
-        await admin.say(".gm visible off")
-        assert await admin.wait_until(
-            lambda: any(
-                e.get("message", "").startswith("You are now invisible")
-                for e in admin.journal.query(("chat",))
-            ),
-            5,
+
+@pytest.mark.parametrize("class_", BOOKS)
+@pytest.mark.parametrize("arm", LANES)
+def test_local_abilities(arm, class_, settings, world, db, eventually, query, temp_account, gm):
+    if not os.getenv("WOWSWARM_ABILITY_RESULTS"):
+        pytest.skip("Opt in on the isolated realm with WOWSWARM_ABILITY_RESULTS")
+    assert settings.host == settings.world_host == "127.0.0.2"
+    assert os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
+    site = (800 + 160 * list(BOOKS).index(class_), LANES[arm], -29.55)
+    folder = Path(os.environ["WOWSWARM_ABILITY_RESULTS"]) / f"{class_}-{arm}"
+    folder.mkdir(parents=True, exist_ok=False)
+
+    async def run(new_client):
+        client, player, admin = await setup_lane(
+            new_client, class_, site, db, eventually, query, temp_account, gm
         )
         if arm == "scheduler":
             # A separate integration check. The matched comparison above the

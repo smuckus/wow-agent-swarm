@@ -5,7 +5,7 @@ import json
 import math
 import random
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -29,40 +29,50 @@ class Option:
     target: int | None
     prior: float
     name: str
+    item: int | None = None
+    entry: int | None = None
+    gcd_ms: int = 0
 
 
 def options(
-    snapshot: dict, unit: dict, book: Mapping[int, SpellInfo], failed: set[int], melee: bool
+    snapshot: dict, unit: dict, book: Mapping[int, SpellInfo], items=()
 ) -> Iterator[Option]:
     """Mechanical bindings. Zero is the option to keep swinging or close to melee."""
     me = snapshot["character"]
     hp = max(1, me["max_health"])
-    for row in snapshot["spellbook"]:
-        sid = row["id"]
-        info = book.get(sid)
-        if not info or not row["ready"] or sid in failed:
+    carried = Counter()
+    for item in snapshot.get("inventory", ()):
+        carried[item["entry"]] += item.get("count", 1)
+
+    def available():
+        for row in snapshot["spellbook"]:
+            info = book.get(row["id"])
+            if info and row["ready"] and not info.passive:
+                yield info, row, None
+        for item, info in items:
+            yield info, item.get("activation", {}), item
+
+    for info, row, item in available():
+        sid = info.id
+        if "inventory" in snapshot and any(carried[item] < count for item, count in info.reagents):
             continue
         # The headless client does not reconcile forced player splines yet.
-        if 96 in info.effects or (
-            info.form and any(a["spell"] == sid for a in me.get("auras", ()))
-        ):
+        if 96 in info.effects:
             continue
         if info.out_of_combat_only and me.get("in_combat"):
             continue
-        if info.on_swing and not melee:
-            continue
         binding = info.combat_target
+        if item and (info.caster_only or info.nearby_entry):
+            binding = "caster"
         if binding == "enemy":
             if (
                 not row.get("min_range_yards", 0)
                 <= unit["distance"]
-                <= row.get("max_range_yards", 0)
+                <= (row.get("max_range_yards", row.get("range_yards")) or 0)
             ):
                 continue
             target = int(unit["guid"], 16)
         elif binding == "area":
-            if unit["distance"] > info.radius:
-                continue
             target = None
         elif binding in ("caster", "friend"):
             target = int(me["guid"], 16) if binding == "friend" else None
@@ -76,7 +86,15 @@ def options(
         resource = me.get("max_" + info.power_type) or 1
         cost = info.power_cost / resource + info.power_cost_percent / 100
         prior = (2 * benefit / hp - 0.15 * cost) / seconds
-        yield Option(sid, target, prior, f"{info.name} {info.rank}".strip())
+        yield Option(
+            sid,
+            target,
+            prior,
+            item["name"] if item else f"{info.name} {info.rank}".strip(),
+            int(item["guid"], 16) if item else None,
+            item["entry"] if item else None,
+            info.global_recovery_ms,
+        )
     yield Option(0, None, 0, "autoattack" if unit["distance"] <= 4 else "approach")
 
 
@@ -169,15 +187,20 @@ class AbilityPolicy:
             )
         )
 
-    def choose(self, snapshot, unit, book, failed, melee, previous, elapsed) -> tuple[Option, dict]:
+    def choose(
+        self, snapshot, unit, book, previous, elapsed, *, pending=None
+    ) -> tuple[Option, dict]:
         began = time.process_time()
         ranked = []
         state = self._state(context(snapshot, unit, previous, elapsed, 0))
         future = self.model.predict("ability:continuation", state).mean.get("future", 0)
-        for opt in options(snapshot, unit, book, failed, melee):
+        items = self.player.combat_items(snapshot) if snapshot.get("inventory") else ()
+        for opt in options(snapshot, unit, book, items):
             key = f"ability:{opt.spell}" if opt.spell else "ability:" + opt.name
+            if opt.item is not None:
+                key = f"ability:item:{opt.entry}"
             x = context(snapshot, unit, previous, elapsed, opt.spell)
-            est = self.model.predict(key, x)
+            est = self.model.predict(key, x, pending=pending.get(key, ()) if pending else ())
             support = est.support.get("return", 0)
             score = est.adjusted("return", opt.prior + future)
             ranked.append((opt, key, x, score, support))
@@ -202,6 +225,7 @@ class AbilityPolicy:
             action=key,
             spell=opt.spell,
             name=opt.name,
+            **({"item": opt.entry} if opt.item is not None else {}),
             inputs=x,
             value=value,
             support=support,
@@ -212,7 +236,12 @@ class AbilityPolicy:
             cpu_ms=(time.process_time() - began) * 1000,
         )
 
-    def finish(self, steps, events, target, terminal):
+    def _damage(self, steps, events, target):
+        # Rebuild from the journal so a late missile updates its launch once.
+        for row in steps:
+            row["observed"]["damage"] = 0
+            row.pop("melee", None)
+            row.pop("spell_damage", None)
         # A missile can land during the next cast of the same ability.
         # Bind by launch sequence, not button press or current action.
         launches = {}
@@ -223,7 +252,7 @@ class AbilityPolicy:
                     if (
                         step["cursor"] < seq
                         and step["spell"] == event["spell"]
-                        and step["result"] == "launched"
+                        and step["result"] in ("launched", "started")
                     ):
                         launches[event["spell"]] = step
                         break
@@ -239,10 +268,28 @@ class AbilityPolicy:
                 kind = event["kind"]
                 step[kind] = step.get(kind, 0) + event.get("damage", 0)
                 step["observed"]["damage"] += event.get("damage", 0)
+
+    def _pending(self, steps, events, target):
+        """Provisional TD estimates, replaced on the next decision or settlement."""
+        self._damage(steps, events, target)
+        learn_returns(steps, steps[-1]["value"])
+        samples = defaultdict(list)
+        for row in steps:
+            key = row["action"]
+            samples[key].append(Example(key, row["inputs"], row["observed"]))
+        return samples
+
+    def finish(self, steps, events, target, terminal):
+        self._damage(steps, events, target)
         # The previous missile killing the target may cancel the next cast.
         # Keep its receipt in the trace but don't train on that truncated attempt.
         training = steps
-        if (
+        if terminal is None:
+            # No victory/death evidence. Bootstrap from the last decision,
+            # excluding its potentially truncated result from durable memory.
+            training = steps[:-1]
+            steps[-1]["censored"] = True
+        elif (
             terminal > 0
             and len(steps) > 1
             and steps[-1]["observed"]["failed"]
@@ -250,7 +297,7 @@ class AbilityPolicy:
         ):
             steps[-1]["censored"] = True
             training = steps[:-1]
-        learn_returns(training, terminal)
+        learn_returns(training, steps[-1]["value"] if terminal is None else terminal)
         for row in training:
             sample = Example(row["action"], row["inputs"], row["observed"])
             self._learn(sample)
@@ -275,9 +322,14 @@ class AbilityPolicy:
         guid = int(target, 16)
         book = self.player.combat_metadata()
         steps = []
-        failed = set()
         start = time.monotonic()
         initial = ctx.snapshot(radius=130)
+
+        def events():
+            return self.player.events(
+                ("melee", "spell_launched", "spell_damage"), after=initial["event_sequence"]
+            )
+
         melee = False
         terminal = None
         try:
@@ -318,22 +370,20 @@ class AbilityPolicy:
                         snap,
                         unit,
                         book,
-                        failed,
-                        melee,
                         steps[-1]["spell"] if steps else None,
                         then - start,
+                        pending=self._pending(steps, events(), target) if steps else None,
                     )
                     if opt.spell:
                         await ctx.action("face", guid)
-                        receipt = await ctx.action("cast", opt.spell, opt.target)
+                        if opt.item is None:
+                            receipt = await ctx.action("cast", opt.spell, opt.target)
+                        else:
+                            receipt = await ctx.action("use_item", opt.item, opt.target)
                         outcome = receipt["result"]
-                        if outcome == "failed":
-                            failed.add(opt.spell)
                         if outcome == "launched":
                             # A launch may precede impact and the global cooldown.
-                            pause = book[opt.spell].global_recovery_ms / 1000 - (
-                                time.monotonic() - then
-                            )
+                            pause = opt.gcd_ms / 1000 - (time.monotonic() - then)
                             await asyncio.sleep(max(0.24, pause))
                         else:
                             await asyncio.sleep(0.15)
@@ -376,10 +426,7 @@ class AbilityPolicy:
             if self.on_choice:
                 self.on_choice([])
             self.last = steps
-            if terminal is None and steps and self.record:
+            if terminal is None and len(steps) == 1 and self.record:
                 self.record("ability_choices", target=target, terminal=None, steps=steps)
-            if terminal is not None and steps:
-                events = self.player.events(
-                    ("melee", "spell_launched", "spell_damage"), after=initial["event_sequence"]
-                )
-                self.finish(steps, events, target, terminal)
+            if steps and (terminal is not None or len(steps) > 1):
+                self.finish(steps, events(), target, terminal)

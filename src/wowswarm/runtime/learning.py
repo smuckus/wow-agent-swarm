@@ -37,7 +37,7 @@ TACTIC_HELP = {
     "attacker_distance_gain, pull_pressure, exit_pressure, detour_fraction, climb. "
     "attacker_distance_gain means yards the PLAYER gains away from the nearest attacker, "
     "positive means farther away. Pressures increase with danger.",
-    "exposure": "proceed or defer on approaching a visible hostile along a path.",
+    "exposure": "Score proceed versus defer for incidental hostiles when ranking candidate routes.",
     "search": "Rank walkable destinations with candidate.base and candidate.inputs.coverage.",
     "recovery": "Rank available resurrection skill names after promotion.",
     "reclaim": "Rank locations with candidate.inputs.reclaim_clearance in yards to hostiles.",

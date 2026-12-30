@@ -6,6 +6,27 @@ from dataclasses import dataclass, field
 
 from wowswarm.client.road_signs import road_signs
 
+
+def scout_endpoint(position, heading, yards):
+    x, y, z = position
+    angle = math.radians(EXPLORATION_HEADINGS[heading])
+    return x + yards * math.cos(angle), y + yards * math.sin(angle), z
+
+
+HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
+
+EXPLORATION_HEADINGS = {
+    **HEADINGS,
+    "NNE": -22.5,
+    "ENE": -67.5,
+    "ESE": -112.5,
+    "SSE": -157.5,
+    "SSW": 157.5,
+    "WSW": 112.5,
+    "WNW": 67.5,
+    "NNW": 22.5,
+}
+
 _BEARINGS = ("north", "northwest", "west", "southwest", "south", "southeast", "east", "northeast")
 _SHORT = ("N", "NW", "W", "SW", "S", "SE", "E", "NE")
 _DIRECTION = re.compile(r"\b(" + "|".join(_BEARINGS) + r")(?:ern|wards?)?\b")

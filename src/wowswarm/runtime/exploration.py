@@ -42,21 +42,6 @@ class SearchState:
     def blocked_here(self, here):
         return any(math.dist(p, here) < 35 for p in self.blocked_views)
 
-    def weight(self, p: Point, direction: tuple[int, int] | None) -> float:
-        """Unnormalized spatial prior times the likelihood of preceding negative scans."""
-        dx = p[0] - self.origin[0]
-        dy = p[1] - self.origin[1]
-        distance = math.hypot(dx, dy)
-        # Gradually broaden the prior, retaining a preference for the clue's neighborhood.
-        width = min(450, 120 + 12 * self.steps)
-        prior = math.exp(-distance / width)
-        if direction and distance:
-            cosine = (dx * direction[0] + dy * direction[1]) / (distance * math.hypot(*direction))
-            prior *= 0.04 + max(0, cosine) ** 4
-        if self.sighting:
-            prior += 20 * math.exp(-math.dist(p, self.sighting) / 28)
-        return prior * (0.08 ** self.misses.get(cell(p), 0))
-
     def search_region(self, region):
         if self.sighting and (not region or region.evidence != "minimap"):
             return Region(self.sighting[:2], "last sighting", 1, height=self.sighting[2])
@@ -65,9 +50,10 @@ class SearchState:
     def eliminate(self, visible):
         # Evidence is soft. NPCs may move, despawn or be hidden by client rules.
         for key in {cell(p) for p in visible}:
-            self.misses[key] = min(3, self.misses.get(key, 0) + 1)
+            self.misses[key] = self.misses.get(key, 0) + 1
         if len(self.misses) > 4096:
-            self.misses = dict(list(self.misses.items())[-4096:])
+            for key in list(self.misses)[:-4096]:
+                del self.misses[key]
 
 
 class Exploration:
@@ -75,6 +61,7 @@ class Exploration:
         self.player = player
         self.path = path
         self.predictions = None
+        self.sightings = {}
         self.states: dict[str, SearchState] = {}
         if path and path.exists():
             try:
@@ -92,6 +79,22 @@ class Exploration:
     def state(self, key, origin) -> SearchState:
         name = json.dumps(key)
         state = self.states.pop(name, None) or SearchState(tuple(origin))
+        # Quest anchors and hypotheses are local. Share actual terrain coverage
+        # across searches for the same name on the same map, including old saves.
+        if key[1] != "survey":
+            for other, previous in self.states.items():
+                k = json.loads(other)
+                if k[1] == "survey" or (k[0], k[2]) != (key[0], key[2]):
+                    continue
+                if previous.misses is not state.misses:
+                    for tile, count in state.misses.items():
+                        previous.misses[tile] = max(previous.misses.get(tile, 0), count)
+                    state.misses = previous.misses
+            seen = self.sightings.get(key[2])
+            if seen:
+                state.sighting = None
+            if seen and seen.get("map_id") == key[0] and seen.get("position"):
+                state.sighting = xyz(seen["position"])
         self.states[name] = state
         if len(self.states) > MAX_SEARCHES:
             del self.states[next(iter(self.states))]
@@ -101,7 +104,15 @@ class Exploration:
         if self.path:
             tmp = self.path.with_suffix(".tmp")
             try:
-                tmp.write_text(json.dumps({k: asdict(v) for k, v in self.states.items()}))
+                tmp.write_text(
+                    json.dumps(
+                        {
+                            k: asdict(v)
+                            | ({"sighting": None} if json.loads(k)[2] in self.sightings else {})
+                            for k, v in self.states.items()
+                        }
+                    )
+                )
                 tmp.replace(self.path)
             except OSError:
                 _LOG.warning("Cannot persist exploration history to %s", self.path, exc_info=True)
@@ -212,12 +223,6 @@ class Exploration:
             return None
         scanned = await self.visible(here, points)
         state.eliminate(scanned)
-        if (
-            state.sighting
-            and math.dist(here, state.sighting) < SIGHT
-            and await self.visible(here, [state.sighting])
-        ):
-            state.sighting = None
         region = state.search_region(region)
         transit = None
         distant_contact = (
@@ -230,41 +235,22 @@ class Exploration:
         road = set()
         if region and region.road:
             road = await self._road_points(here, region)
-        if region and region.evidence != "last sighting":
-            width = 35 if region.evidence == "minimap" else (300 if road else 135)
-            weights = {
-                p: math.exp(-region.distance(p) / width) * 0.08 ** state.misses.get(cell(p), 0)
-                for p in points
-            }
-        else:
-            weights = {p: state.weight(p, direction) for p in points}
 
-        if town:
-            # Discover small interiors even when open ground sees more total cells.
-            for p in covered:
-                weights[p] *= 10
-
-        def preference(p):
-            if town and p in covered and cell(p) not in state.misses:
-                return 4
-            if not region:
-                return 1
-            # The macro objective matters during transit. Within a region,
-            # return to maximizing actual visibility per yard.
-            advance = region.distance(here) - region.distance(p)
-            return math.exp(advance / (35 if region.evidence == "minimap" else 90)) * (
-                12 if p in road else 1
-            )
+        def progress(p):
+            if region:
+                return region.distance(here) - region.distance(p)
+            if direction:
+                return sum((p[i] - here[i]) * direction[i] for i in range(2))
+            return 0
 
         def potential(p):
+            # Only shortlist by geometric progress or new visible ground.
             return (
-                preference(p)
-                * sum(w for q, w in weights.items() if math.dist(p, q) <= SIGHT)
-                / (60 + math.dist(here, p))
+                progress(p),
+                sum(cell(q) not in state.misses for q in points if math.dist(p, q) <= SIGHT),
+                -math.dist(here, p),
             )
 
-        # Diversify before making expensive path queries. Never exclude a whole
-        # neighborhood merely because the player once walked through it.
         pool = [
             p
             for p in [*points, *sorted(road)]
@@ -276,13 +262,20 @@ class Exploration:
         marker = None
         if region and (
             region.evidence == "minimap"
-            or (region.evidence == "player directions" and region.distance(here) <= MAX_LEG)
+            or (
+                region.evidence in ("last sighting", "player directions")
+                and region.distance(here) <= MAX_LEG
+            )
         ):
             height = region.height if region.height is not None else here[2]
-            point = await self.player.project_walkable(*region.center, height, search=(6, 6, 6))
+            known = (*region.center, height)
+            point = (
+                known
+                if known in points
+                else await self.player.project_walkable(*known, search=(6, 6, 6))
+            )
             if point and 1 <= math.dist(here, point) <= MAX_LEG:
                 marker = point
-                weights[point] = 1.0
                 if point not in points:
                     points.append(point)
         if transit and cell(transit) not in state.recent:
@@ -303,14 +296,13 @@ class Exploration:
                 return None
             visible = await self.visible(path[-1], points)
             length = sum(math.dist(a, b) for a, b in itertools.pairwise(path))
-            gain = sum(weights[q] for q in visible)
-            coverage = sum(cell(q) not in state.misses for q in visible) / max(1, len(visible))
-            value = preference(p) * gain / (60 + length)
-            if distant_contact:
-                # During transit, crossing previously checked ground is useful.
-                # Bound the local scan bonus so it cannot overwhelm route progress.
-                advance = (region.distance(here) - region.distance(p)) / MAX_LEG
-                value = (1 if p == transit else max(0, advance)) + 0.1 * coverage
+            new = sum(cell(q) not in state.misses for q in visible)
+            coverage = new / max(1, len(visible))
+            if region or direction:
+                # A navmesh bend can make progress without reducing straight-line distance.
+                value = length if p == transit else progress(p)
+            else:
+                value = new / max(length, 1)
             return value, p, path, coverage
 
         scores = []
@@ -339,13 +331,29 @@ class Exploration:
                 or math.dist(xyz(char["position"]), here) > 5
             ):
                 return None
+            search_features = {
+                p: dict(
+                    search_advance=progress(p),
+                    known_contact=int(state.sighting is not None),
+                    road_view=int(p in road),
+                    covered_view=int(p in covered),
+                    prior_scans=state.misses.get(cell(p), 0),
+                )
+                for _, p, _, _ in scores
+            }
             dest = self.predictions.routes(
                 "search",
                 fresh,
                 [
-                    (p, path, value / max(1e-12, top), coverage)
+                    (
+                        p,
+                        path,
+                        value / max(1, abs(top)) if region or direction else coverage,
+                        coverage,
+                    )
                     for value, p, path, coverage in scores
                 ],
+                search_features=search_features,
             )
         return dest, points
 
@@ -358,7 +366,8 @@ class Exploration:
         state.eliminate(observed)
         if state.hypotheses:
             state.hypotheses.update(set(observed), blocked)
-        state.recent = [*state.recent[-11:], cell(destination)]
+        if not blocked:
+            state.recent = [*state.recent[-11:], cell(destination)]
         state.steps += 1
         self.save()
         return new_ground

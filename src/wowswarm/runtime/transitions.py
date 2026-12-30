@@ -14,14 +14,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .commitment import Commitment
-from .consequences import Horizon, context, effects, state_key
-from .objective_outcomes import ObjectiveReceipts
+from .consequences import Horizon, bearing_context, context, effects, state_key
+from .objective_outcomes import ObjectiveReceipts, quest_trials
 from .prediction import (
     PRIVATE_LIMIT,
     VERSION,
     WINDOWS,
     Example,
     OutcomeModel,
+    binding_key,
     censored,
     features,
     fraction,
@@ -48,6 +49,7 @@ _CREDIT = {
     "item_sold",
 }
 _EVENTS = _CREDIT | {
+    "action_failed",
     "xp_gained",
     "item_received",
     "area_discovered",
@@ -77,6 +79,7 @@ def _view(snapshot):
             "breath",
             "environmental_damage",
             "character",
+            "armor_class",
             "equipment",
             "inventory",
             "storage_capacity",
@@ -184,11 +187,11 @@ def examples(db, limit=4096):
     rows = db.execute(
         """SELECT action,inputs,labels,revision,location,followup,
         json_extract(details,'$.contact_point'),json_extract(details,'$.encounter'),
-        json_extract(details,'$.objective_trials') FROM transitions
+        json_extract(details,'$.objective_trials'),args FROM transitions
         WHERE labels IS NOT NULL AND version=? ORDER BY id DESC LIMIT ?""",
         (VERSION, limit),
     ).fetchall()
-    for action, x, y, revision, loc, later, contact, joined, trials in reversed(rows):
+    for action, x, y, revision, loc, later, contact, joined, trials, args in reversed(rows):
         if trials:
             for trial in json.loads(trials):
                 yield Example.from_record(trial)
@@ -203,6 +206,7 @@ def examples(db, limit=4096):
             revision,
             tuple(json.loads(loc)),
             tuple(json.loads(contact)) if contact else (),
+            binding=binding_key(json.loads(args)) if action.startswith("skill:") else "",
         )
 
 
@@ -242,6 +246,7 @@ class Transitions:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS quest_effort(quest INTEGER PRIMARY KEY, seconds REAL);
             CREATE TABLE IF NOT EXISTS identity(singleton INTEGER PRIMARY KEY, guid TEXT);
             CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, stamp REAL, scope TEXT,
                 reference TEXT, chosen TEXT, details TEXT, dispatched INTEGER);
@@ -298,6 +303,9 @@ class Transitions:
             # Old trials for planner-written proof have no new labels.
             with suppress(ValueError):
                 self.trials[proposal] = proposed_feature(json.loads(proposal))
+        self.model.quest_seconds.update(self.db.execute("SELECT * FROM quest_effort"))
+        self.quest_intent = None
+        self.quest_work = {}
         self.open = {}
         self.pending = {}
         self.horizons = {}
@@ -645,6 +653,9 @@ class Transitions:
         if inputs is None:
             inputs = features(snapshot, target=target, route=route)
         inputs = inputs | context(snapshot, action, args)
+        if action == "skill:move_by_bearing":
+            bearing, loc = bearing_context(snapshot, args, self.model)
+            inputs.update(bearing)
         view, loadout = self._record_view(snapshot)
         row = self.db.execute(
             """INSERT INTO transition_records
@@ -667,6 +678,12 @@ class Transitions:
         ).lastrowid
         if decision:
             self.db.execute("UPDATE decisions SET dispatched=? WHERE id=?", (row, decision))
+        if parent is None and action.startswith("skill:"):
+            intent, self.quest_intent = self.quest_intent, None
+            quests = (args["quest"],) if "quest" in args else ()
+            if intent and intent[:2] == (action, args):
+                quests = intent[2]
+            self.quest_work[token] = quests
         self.open[token] = (
             row,
             time.monotonic(),
@@ -698,7 +715,11 @@ class Transitions:
                 self.open[token][1],
                 snapshot["journal_id"],
                 snapshot["event_sequence"],
-                {k: snapshot[k] for k in ("character", "equipment") if k in snapshot},
+                {
+                    k: snapshot[k]
+                    for k in ("character", "equipment", "storage_capacity")
+                    if k in snapshot
+                },
                 lived=bool(snapshot["character"].get("alive")),
             )
 
@@ -827,6 +848,20 @@ class Transitions:
         trials = (
             list(self.objectives.observe(action, target, before, after, events)) if labels else []
         )
+        quests = self.quest_work.pop(token, None)
+        if labels and quests is not None:
+            trials.extend(
+                quest_trials(
+                    self.model,
+                    self.db,
+                    before,
+                    after,
+                    events,
+                    action.removeprefix("skill:"),
+                    quests,
+                    labels["seconds"],
+                )
+            )
         for trial in trials:
             self.model.learn(trial)
             if self.training:
@@ -877,7 +912,15 @@ class Transitions:
 
         self._score_trials(forecasts, labels)
         self.total += 1
-        sample = Example(action, inputs, labels, revision, loc, contact_point)
+        sample = Example(
+            action,
+            inputs,
+            labels,
+            revision,
+            loc,
+            contact_point,
+            binding=binding_key(args) if action.startswith("skill:") else "",
+        )
         if trace := self.horizons.get(row):
             trace.sample = sample
             labels.update(trace.labels)
@@ -921,7 +964,9 @@ class Transitions:
             char.get("guid") != self.owner
             or trace.journal != after.get("journal_id")
             or trace.cursor > after["event_sequence"]
-            or not trace.observe(after, self.player.events(_EVENTS, after=trace.cursor))
+            or not trace.observe(
+                after, self.player.events(_EVENTS | {"melee", "spell_damage"}, after=trace.cursor)
+            )
         ):
             self.commitment = None
             return

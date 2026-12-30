@@ -91,24 +91,21 @@ def repair_shortfall(snapshot):
     return money == 0 or (all(prices) and min(prices) > money)
 
 
-def spare_junk(snapshot):
+def sale_stacks(snapshot):
+    """Priced loose stacks, identified by GUID. Item desirability belongs to ranking."""
     worn = {i.get("guid") for i in snapshot.get("equipment", ()) if i}
     return [
-        dict(item=i["name"], count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
+        dict(item=i.get("name"), count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
         for i in snapshot.get("inventory", ())
-        if i.get("quality") == "poor"
-        and i.get("name")
-        and i.get("guid")
+        if i.get("guid")
         and i["guid"] not in worn
-        and i.get("count")
-        and i.get("sell_price")
-        and not i.get("inventory_type")
         and not i.get("equipped_bag")
-        and i.get("category") != "Quest"
-    ][:3]
+        and (i.get("count") or 0) > 0
+        and (i.get("sell_price") or 0) > 0
+    ]
 
 
-def service_context(snapshot, sightings, *, needs_space=False):
+def service_context(snapshot, sightings, *, needs_space=False, consider_sale=False):
     """Offer contacts from this player's own view. A remembered NPC only supports travel."""
     char = snapshot["character"]
     if not char.get("alive") or char.get("in_combat") or not char.get("position"):
@@ -116,7 +113,7 @@ def service_context(snapshot, sightings, *, needs_space=False):
     storage = snapshot.get("storage_capacity") or {}
     full = needs_space or storage.get("free_slots") == 0
     broken = any(i and i.get("broken") for i in snapshot.get("equipment", ()))
-    if not (full or broken):
+    if not (full or broken or consider_sale):
         return {}
     prices = {
         i["slot_name"]: i.get("base_repair_copper")
@@ -126,7 +123,7 @@ def service_context(snapshot, sightings, *, needs_space=False):
     balance = char.get("money")
     unfunded = repair_shortfall(snapshot)
     short = unfunded and prices and all(prices.values())
-    junk = spare_junk(snapshot)
+    stacks = sale_stacks(snapshot)
     visible = snapshot.get("nearby", ())
     options = {}
     for action, flag, bit, needed in (
@@ -135,7 +132,7 @@ def service_context(snapshot, sightings, *, needs_space=False):
             "sell",
             "is_vendor",
             UNIT_NPC_FLAG_VENDOR,
-            full or (unfunded and bool(junk)),
+            consider_sale or full or (unfunded and bool(stacks)),
         ),
     ):
         if not needed:
@@ -188,9 +185,5 @@ def service_context(snapshot, sightings, *, needs_space=False):
     elif unfunded:
         options["repair_cost"] = "You have 0 copper. Earn money before paying for repairs."
     if full or unfunded:
-        options["poor_quality_stacks"] = junk
-    if unfunded and not full and not junk:
-        options["next_opportunity"] = (
-            "No spare junk to sell. Consider level-appropriate work for income."
-        )
+        options["sale_stacks"] = stacks
     return options

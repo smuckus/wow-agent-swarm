@@ -5,12 +5,26 @@ import time
 from collections import deque
 from typing import NamedTuple
 
-from wowswarm.client.factions import combat_target_blocker
+from wowswarm.client.quests import ready_for_turn_in
+from wowswarm.runtime.commitment import COMMIT
+from wowswarm.runtime.consequences import context as action_context
 from wowswarm.runtime.exposure import rest_interruption
+from wowswarm.runtime.loadout import (
+    GEAR_SCALES,
+    PROFILE_SCALES,
+    SHEET_SCALES,
+    loadout,
+    project_fight,
+    project_sheet,
+    swaps,
+)
 from wowswarm.runtime.objective_outcomes import remaining
-from wowswarm.runtime.services import repair_shortfall, service_context, spare_junk
+from wowswarm.runtime.prediction import features
+from wowswarm.runtime.services import repair_shortfall
 
-from .quest_skills import PARTIAL_APPROACH, coordinates, is_loot_target, visible
+from .inventory import Inventory
+from .quest_skills import PARTIAL_APPROACH, coordinates, visible
+from .starter_tactics import MAX_EXPLORATION, value
 
 
 def _missing(char, key):
@@ -18,15 +32,79 @@ def _missing(char, key):
     return 1 - char[key] / maximum if maximum and char.get(key) is not None else 0
 
 
-def _upgrade(row):
-    if row.get("broken") or row.get("eligibility") != "eligible" or not row.get("call"):
-        return False
-    if row.get("adds_slots"):
-        return True
-    changes = row.get("stat_changes", {})
-    if any(v < 0 for v in changes.values()) or row.get("also_replaces_off_hand"):
-        return False
-    return bool(any(v > 0 for v in changes.values()) or row.get("currently_equipped") == [None])
+def equipment_comparison(state, model):
+    """Score keeping the current loadout and each distinct one-item change."""
+    if model is None or not state.get("equipment_options") or "equipment" not in state:
+        return []
+    current = loadout(state["equipment"], state.get("armor_class"))
+    if not current:
+        return []
+    choices = [(None, current)]
+    for args, gear in swaps(state):
+        if gear and gear != current:
+            choices.append((args, gear))
+    if len(choices) == 1:
+        return []
+
+    samples = [s for s in model.private.get(COMMIT, ()) if GEAR_SCALES.keys() <= s.inputs.keys()]
+    # Hold the last opponent and starting resource fractions fixed.
+    # Recompute the sheet from the character who is making the choice.
+    opening = samples[-1].inputs if samples else {}
+    context = {
+        k: v
+        for k, v in opening.items()
+        if k not in ("health", "max_health", "equipment", "broken")
+        and k not in GEAR_SCALES
+        and k not in PROFILE_SCALES
+        and k not in SHEET_SCALES
+    }
+    options = []
+    inputs = features(state)
+    for args, gear in choices:
+        # Missing tooltip fields in old fights must not reset exploration.
+        trials = sum(
+            all(s.inputs[k] == v for k, v in gear.items() if k in s.inputs) for s in samples
+        )
+        sheet = project_sheet(state["character"], current, gear, context.get("target_delta"))
+        estimate = model.predict(COMMIT, context | gear | sheet, project=project_fight)
+        conditional = value(estimate, shrink=False)
+        bonus = MAX_EXPLORATION * max(0, 1 - trials / 2)
+        probability, support, cost = 1.0, 0.0, 0.0
+        if args:
+            execution = model.predict(
+                "skill:equip", inputs | action_context(state, "skill:equip", args)
+            )
+            support = execution.support.get("effect:equipped", 0)
+            probability = execution.adjusted("effect:equipped", 1)
+            cost = 0.12 * min(1, execution.adjusted("seconds") / 45)
+            # Only an executable swap buys an experiment. Failed attempts
+            # reduce its information value even before the first fight.
+            failures = support * (1 - execution.mean.get("effect:equipped", 1))
+            bonus /= 1 + failures
+        options.append(
+            dict(
+                args=args,
+                trials=trials,
+                exploration=bonus * probability,
+                conditional=conditional,
+                execution_probability=probability,
+                execution_support=support,
+                execution_cost=cost,
+                score=conditional + bonus,
+                predicted=estimate.mean,
+                sheet=sheet,
+            )
+        )
+    # A tie (including cold start) keeps the current gear. Always show
+    # the baseline alongside the top alternatives in the progress trace.
+    keep = options[0]["score"]
+    for option in options:
+        # On failure the agent keeps its current loadout, not a zero-value one.
+        gain = option["execution_probability"] * (option["score"] - keep)
+        option["gain"] = gain - option["execution_cost"]
+        option["score"] = keep + option["gain"]
+    best = sorted(options[1:], key=lambda r: r["score"], reverse=True)[:2]
+    return sorted([options[0], *best], key=lambda r: r["score"], reverse=True)
 
 
 class PartialPath(NamedTuple):
@@ -46,7 +124,7 @@ class Adventuring:
     """Ground optional work, record unmet prerequisites and retain private evidence."""
 
     def __init__(self):
-        self.trainers = set()
+        self.inventory = Inventory()
         self.sources = {}
         self.advice = None
         self.consultant = None
@@ -130,7 +208,7 @@ class Adventuring:
             self.partial_paths[guid] = PartialPath(now, map_id, npc["name"], goal, stop, repeated)
         if action == "explore_for" and self.advice and status != "interrupted":
             self.advice.attempted(args.get("quest"), args.get("target"))
-        if action != "loot" or status != "done":
+        if action != "loot" or status not in ("done", "progress"):
             return
         source = next((u for u in before["nearby"] if u["guid"] == args["target"]), None)
         if not source or not source.get("name"):
@@ -186,7 +264,7 @@ class Adventuring:
             if focus_quest is None or q == focus_quest
         }
         counters = {
-            q: (log[q].get("complete", False), [(r["kind"], r["entry"], r["left"]) for r in rows])
+            q: (ready_for_turn_in(state, q), [(r["kind"], r["entry"], r["left"]) for r in rows])
             for q, rows in needs.items()
         }
         progress = (char.get("level"), char.get("sheet", {}).get("xp") or 0, counters)
@@ -207,7 +285,8 @@ class Adventuring:
                 dict(
                     id=q,
                     title=state["quests"].get(q, {}).get("title"),
-                    complete=bool(log[q].get("complete")),
+                    complete=ready_for_turn_in(state, q),
+                    server_complete=bool(log[q].get("complete")),
                     remaining=rows,
                 )
                 for q, rows in needs.items()
@@ -226,19 +305,29 @@ class Adventuring:
             self.blockers.append(dict(reason="repeated_deaths", count_5m=deaths))
         return needs
 
-    def candidates(self, state, needs, selectors, sightings, offer):
+    def candidates(self, state, needs, selectors, sightings, offer, model=None):
         char = state["character"]
-        inventory = state.get("inventory", ())
-        full = state.get("storage_capacity", {}).get("free_slots") == 0
-        if full:
+        if state.get("storage_capacity", {}).get("free_slots") == 0:
             self.blockers.append(dict(reason="full_bags"))
-        for row in state.get("equipment_options", ()):
-            if _upgrade(row):
-                offer("equip", dict(item=row["entry"]), "equipped")
+        self.equip_gains = {}
+        if not char.get("in_combat"):
+            for row in state.get("equipment_options", ()):
+                if (
+                    row.get("adds_slots")
+                    and row.get("eligibility") == "eligible"
+                    and row.get("call")
+                ):
+                    offer("equip", dict(item=row["entry"]))
+            if options := equipment_comparison(state, model):
+                self.context["equipment_comparison"] = options
+                for option in options:
+                    if (args := option["args"]) and option["gain"] > 0:
+                        self.equip_gains[args["item"], args["slot"]] = option["gain"]
+                        offer("equip", args)
         hazard = rest_interruption(state)
         if hazard and char.get("position") and not state.get("transport"):
             water = hazard in {"drowning", "exhausted", "losing breath"}
-            offer("leave_water" if water else "walk_out_of_obstacle", {}, "moved")
+            offer("leave_water" if water else "walk_out_of_obstacle", {})
         if not char.get("in_combat") and not hazard:
             injury = _missing(char, "health")
             if injury:
@@ -255,46 +344,11 @@ class Adventuring:
                         "mana_restored" if drink else "healed",
                     )
 
-        offers = selectors.get("train", ("", ()))[1]
-        for spell in offers:
-            if type(spell) is int:
-                offer("train", dict(offer=spell), "trained")
-        for target in selectors.get("open_trainer", ("", ()))[1]:
-            if (target, char.get("level")) not in self.trainers and char.get("money"):
-                offer("open_trainer", dict(target=target), "trainer")
-
-        junk = spare_junk(state)
-        protected = {r["entry"] for rows in needs.values() for r in rows if r["kind"] == "item"}
-        protected_stacks = {i["guid"] for i in inventory if i["entry"] in protected}
-        junk = [i for i in junk if i["stack"] not in protected_stacks]
         if repair_shortfall(state):
             self.blockers.append(dict(reason="repair_shortfall"))
-        services = service_context(state, sightings, needs_space=bool(self.blocked_rewards))
-        for skill in ("sell", "repair"):
-            service = services.get(skill)
-            if not service or (skill == "sell" and not junk):
-                continue
-            for target in service.get("visible_targets", ()):
-                if skill == "sell":
-                    for row in junk:
-                        offer(
-                            "sell",
-                            dict(target=target, item=row["stack"], count=row["count"]),
-                            "sold",
-                        )
-                else:
-                    for item in state.get("equipment", ()):
-                        if item and item.get("broken") and item.get("slot_name"):
-                            offer(
-                                "repair",
-                                dict(target=target, slot=item["slot_name"]),
-                                "repaired",
-                            )
-            for contact in service.get("last_seen_goto", ()):
-                offer("approach_known_target", dict(target=contact["target"]), "approached")
-            if unknown := service.get("search_for"):
-                self.blockers.append(dict(reason="missing_service", service=unknown))
-                offer("explore_for", dict(target=unknown, target_kind="service"), "sighted")
+        self.inventory.consider(
+            state, sightings, model, bool(self.blocked_rewards), offer, self.context
+        )
 
         if self.advice:
             for key, tip in self.advice.directions.items():
@@ -307,36 +361,42 @@ class Adventuring:
                     and tip["until"] > time.time()
                     and tip["probes"] < 6
                 ):
-                    offer("explore_for", dict(target=target, quest=tip["quest"]), "sighted")
+                    offer("explore_for", dict(target=target, quest=tip["quest"]))
         sources = {}
         reward_visible = state.get("minimap_turn_ins") or any(
             u.get("quest_marker") in ("yellow_question_mark", "blue_question_mark")
             for u in state["nearby"]
         )
         for quest, rows in needs.items():
-            if quest in self.blocked_rewards:
-                continue
             for req in rows:
                 if req["kind"] == "item":
                     entry = req["entry"]
-                    if source := self.sources.get(entry):
-                        sources.setdefault(source.casefold(), set()).add(quest)
-                        offer("explore_for", dict(target=source, quest=quest), "sighted")
-                    else:
+                    source = self.sources.get(entry)
+                    if not source:
                         self.blockers.append(
                             dict(reason="unverified_item_source", quest=quest, item=entry)
                         )
                         tip = self.advice and self.advice.leads.get((quest, entry))
                         if tip and tip.until > time.time():
-                            sources.setdefault(tip.source.casefold(), set()).add(quest)
-                            if tip.probes < 6:
-                                offer(
-                                    "explore_for",
-                                    dict(target=tip.source, quest=quest),
-                                    "sighted",
-                                )
+                            source = tip.source
+                        elif self.advice:
+                            source = getattr(self.advice, "reports", {}).get(
+                                f"{quest}/{req.get('name')}"
+                            )
+                    if source:
+                        name = source.casefold()
+                        sources.setdefault(name, set()).add(quest)
+                        offer("explore_for", dict(target=source, quest=quest))
+                        if (
+                            name in sightings
+                            and sightings[name].get("map_id") == char.get("map_id")
+                            and not any(
+                                (u.get("name") or "").casefold() == name for u in state["nearby"]
+                            )
+                        ):
+                            offer("approach_known_target", dict(target=name), quest=quest)
                     if entry and entry in selectors.get("buy", ("", ()))[1]:
-                        offer("buy", dict(item=entry), "bought")
+                        offer("buy", dict(item=entry))
                 elif req["kind"] == "kill":
                     if not any(
                         u.get("alive")
@@ -361,7 +421,7 @@ class Adventuring:
                             target=req["name"] or req["entry"],
                         )
                     )
-            complete = state["quest_log"][quest].get("complete")
+            complete = ready_for_turn_in(state, quest)
             if not rows and not (complete and reward_visible):
                 self.blockers.append(
                     dict(
@@ -371,29 +431,10 @@ class Adventuring:
                     )
                 )
 
-        for unit in state["nearby"]:
-            name = unit.get("name")
-            if not name:
-                continue
-            args = dict(target=unit["guid"])
-            if is_loot_target(unit):
-                if not full:
-                    offer("loot", args, "looted")
-                continue
-            if (
-                unit.get("type") != "creature"
-                or not unit.get("alive")
-                or combat_target_blocker(unit)
-                or unit.get("claim") == "other"
-            ):
-                continue
-            for quest in sources.get(name.casefold(), ()):
-                offer("fight", args, "defeated", quest=quest)
+        return sources
 
     def selected(self, action, state):
         if not action:
             self.blockers.append(dict(reason="no_viable_plan"))
             return
-        if action.skill == "open_trainer":
-            self.trainers.add((action.inputs["target"], state["character"].get("level")))
         self.trace.append(action.skill)

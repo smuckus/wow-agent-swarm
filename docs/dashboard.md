@@ -110,20 +110,22 @@ itself makes no game-server requests. Hovering or focusing an occupied slot open
 a tooltip with its name, quality, type, location, quantity, levels when nonzero,
 and item ID.
 
-Real 64×64 item icons can be extracted from the user's own 1.12.1 client:
+Real 64×64 item and ability icons can be extracted from the user's own 1.12.1 client:
 
 ```bash
 scripts/server item-icons
 ```
 
-This reads `ItemDisplayInfo.dbc` and the stock BLP icons from the same private
-MPQ copies used by `scripts/server zone-art`, writing WebP files and a
-display-ID manifest (about 2,200 icons, ~9 MB, ~25 seconds) to
-`$WOWSWARM_DATA_DIR/dashboard/item-icons`. These are client assets: they stay
-outside the repository, are mounted read-only, and are never published
-(REQUIREMENTS.md R24). The dashboard serves only display IDs present in the
-manifest. Without extracted icons, or for the few stock icon names absent from
-the client archives, the UI draws a compact category icon instead.
+This reads the stock MPQ copies used by `scripts/server zone-art`. Client art
+stays outside the repository in `$WOWSWARM_DATA_DIR/dashboard/item-icons`
+and mounts read-only (R24). The dashboard serves only images listed in the
+extracted manifests. Restart the dashboard after extraction to reload them.
+
+Inventory icons use item display IDs from `ItemDisplayInfo.dbc` and fall back
+to category icons. The OBS combat overlay shows a small icon beside the
+selected ability. It matches the exact spell name and rank using `Spell.dbc`,
+`SpellIcon.dbc` and `SkillLineAbility.dbc`. Autoattack uses a sword. Movement,
+missing icons and ambiguous matches stay text-only.
 
 ## Zone map
 

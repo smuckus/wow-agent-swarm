@@ -44,11 +44,11 @@ def test_mechanical_filter_and_bindings():
         11: spell(11, on_swing=True),
         12: spell(12, effects=(96,)),
     }
-    observed = {o.spell: o.target for o in options(snap, unit, book, {5}, False)}
-    assert observed == {1: 2, 6: 1, 7: None, 0: None}
+    observed = {o.spell: o.target for o in options(snap, unit, book)}
+    assert observed == {1: 2, 5: 2, 6: 1, 7: None, 8: None, 10: None, 11: 2, 0: None}
     unit["distance"] = 3
     snap["spellbook"][10]["min_range_yards"] = 0
-    assert {o.spell for o in options(snap, unit, book, set(), True)} == {6, 7, 8, 11, 0}
+    assert {o.spell for o in options(snap, unit, book)} == {6, 7, 8, 10, 11, 0}
 
 
 def test_only_usable_equipment_unlocks_weapon_ability(monkeypatch):
@@ -149,7 +149,7 @@ def test_saved_experience_changes_greedy_choice_and_stays_private(tmp_path):
     path = tmp_path / "training.json"
     policy = AbilityPolicy(player, path, seed=11)
     book = {1: spell(1, base_damage=8), 2: spell(2, base_damage=6)}
-    args = (snap, unit, book, set(), False, None, 0)
+    args = (snap, unit, book, None, 0)
     opt, row = policy.choose(*args)
     assert opt.spell == 1 and not row["explored"]
     loss = step()
@@ -202,7 +202,7 @@ def test_telemetry_preserves_exploratory_pick_below_top_three(tmp_path):
         SimpleNamespace(snapshot=lambda: snap), tmp_path / "agent", on_choice=reports.append
     )
     policy.rng = SimpleNamespace(random=lambda: 0, choices=lambda rows, weights: [rows[-1]])
-    pick, _ = policy.choose(snap, unit, book, set(), False, None, 0)
+    pick, _ = policy.choose(snap, unit, book, None, 0)
     (rows,) = reports
     assert [r["rank"] for r in rows] == [1, 2, 3, 5]
     assert [r["action"] for r in rows if r["selected"]] == [pick.name]
@@ -224,3 +224,107 @@ def test_rare_ability_and_continuation_survive_long_repetition(tmp_path):
     assert len(restored.memory) == PRIVATE_LIMIT + 1
     for action in ("ability:2", "ability:1", "ability:continuation"):
         assert list(restored.model.private[action]) == list(policy.model.private[action])
+
+
+def test_spell_catalog_binds_unknown_effects_before_scoring(tmp_path):
+    import struct
+
+    from wowswarm.client.spells import read_spell_catalog
+
+    rows = []
+    for sid, effect, flags in (
+        (639, 77, 0),
+        (633, 67, 0),
+        (3, 999, 0),
+        (4, 77, 0x40),
+        (5, 6, 0x20),
+        (6, 6, 0x80),
+    ):
+        row = [0] * 173
+        row[0], row[6], row[61], row[82], row[120] = sid, flags, effect, 21, 1
+        rows.append(struct.pack("<173I", *row))
+    path = tmp_path / "Spell.dbc"
+    names = b"\0Test\0"
+    path.write_bytes(
+        struct.pack("<4s4I", b"WDBC", len(rows), 173, 692, len(names)) + b"".join(rows) + names
+    )
+    catalog = read_spell_catalog(path)
+    snap, unit = scene(*catalog)
+    snap["character"].update(in_combat=True, health=5)
+    assert catalog[639].base_heal is None
+    assert {o.spell: o.target for o in options(snap, unit, catalog)} == {
+        639: 1,
+        633: 1,
+        3: 1,
+        0: None,
+    }
+
+
+def test_item_activations_rank_and_dispatch_by_instance(tmp_path, monkeypatch):
+    snap, unit = scene()
+    snap["character"].update(health=10, in_combat=True)
+    snap["event_sequence"] = 0
+    snap["equipment"] = []
+    proc = (9, 1, 0, 0, 0, 0)
+    snap["inventory"] = [
+        dict(entry=i, name=f"Item {i}", guid=hex(100 + i), item_spells=effects)
+        for i, effects in enumerate(
+            [
+                (proc,),
+                (proc, (1, 0, 0, 0, 4, 0)),
+                ((2, 0, 0, 0, 8, 0),),
+                ((3, 0, 0, 0, 0, 0),),
+                ((4, 0, 0, 0, 0, 0),),
+            ]
+        )
+    ]
+    snap["inventory"][-1]["inventory_type"] = 12
+    catalog = {
+        1: spell(1, "caster", base_heal=(70, 90)),
+        2: spell(2, "caster"),
+        3: spell(3, "caster", out_of_combat_only=True),
+        4: spell(4, "caster"),
+    }
+    monkeypatch.setattr("wowswarm.player.load_spell_catalog", lambda _: catalog)
+    player = SimpleNamespace(
+        _client=SimpleNamespace(
+            spells=set(),
+            skills=lambda: [],
+            settings=SimpleNamespace(data_dir=None),
+            cooldown=lambda sid, category: {"remaining_ms": int(category == 8)},
+        ),
+        snapshot=lambda: snap,
+        combat_metadata=lambda: {},
+        events=lambda *a, **kw: [],
+    )
+    player.combat_items = lambda s: PlayerAPI.combat_items(player, s)
+    assert [i["entry"] for i, _ in player.combat_items(snap)] == [1]
+    snap["equipment"] = [snap["inventory"][-1]]
+    assert [i["entry"] for i, _ in player.combat_items(snap)] == [1, 4]
+    policy = AbilityPolicy(player, tmp_path / "agent", seed=11)
+
+    async def action(name, *args):
+        if name == "face":
+            return {}
+        assert name == "use_item" and args == (101, None)
+        unit["alive"] = False
+        snap["character"]["health"] += 75
+        return dict(result="launched")
+
+    ctx = SimpleNamespace(snapshot=lambda **kw: snap, action=action)
+    assert asyncio.run(policy.fight(ctx, unit["guid"], None)).status == "done"
+    assert policy.memory[0]["action"] == "ability:item:1"
+
+
+def test_interim_feedback_is_replaced_once_on_interruption(tmp_path):
+    snap, unit = scene(1)
+    policy = AbilityPolicy(SimpleNamespace(snapshot=lambda: snap), tmp_path / "agent", seed=11)
+    steps = [step()]
+    steps[0]["observed"]["failed"] = 1
+    steps[0]["inputs"] = context(snap, unit, None, 0, 1)
+    pending = policy._pending(steps, [], unit["guid"])
+    opt, row = policy.choose(snap, unit, {1: spell(1, base_damage=1)}, None, 0, pending=pending)
+    assert opt.spell == 0 and len(row["alternatives"]) == 2
+    assert not policy.memory
+    policy.finish(steps + [step(5)], [], unit["guid"], None)
+    assert len(policy.memory) == 1 and policy.memory[0]["outcomes"]["return"] < 0

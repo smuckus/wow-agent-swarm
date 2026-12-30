@@ -8,7 +8,7 @@ from collections import Counter
 from wowswarm.runtime.commitment import forecast
 from wowswarm.runtime.consequences import context
 from wowswarm.runtime.prediction import features
-from wowswarm.runtime.services import spare_junk
+from wowswarm.runtime.services import sale_stacks
 
 from .utility import value
 
@@ -23,10 +23,15 @@ def opportunities(snapshot, tags, loot, services, markers):
             {"marker": row["quest_marker"], "yards": row["distance"]},
         )
     for vendor in services.get("sell", {}).get("visible_targets", [])[:1]:
-        for junk in spare_junk(snapshot)[:2]:
+        for stack in sale_stacks(snapshot):
             yield (
-                {"action": "sell", "item": junk["stack"], "target": vendor, "count": junk["count"]},
-                {"item": junk["item"], "copper_if_sold": junk["copper_each"] * junk["count"]},
+                {
+                    "action": "sell",
+                    "item": stack["stack"],
+                    "target": vendor,
+                    "count": stack["count"],
+                },
+                {"item": stack["item"], "copper_if_sold": stack["copper_each"] * stack["count"]},
             )
     for vendor in services.get("repair", {}).get("visible_targets", [])[:1]:
         for item in snapshot.get("equipment", ()):

@@ -258,9 +258,9 @@ def test_only_reachable_bearings_are_offered():
         return (x, y, z) if x > 1 else None
 
     async def reachable(end, **kw):
-        return abs(end[1]) < 1 and end[0] < 20
+        return [(0, 0, 0), end] if abs(end[1]) < 1 and end[0] < 20 else None
 
-    player = SimpleNamespace(project_walkable=project, can_route_to=reachable)
+    player = SimpleNamespace(project_walkable=project, walkable_route=reachable)
     assert asyncio.run(reachable_bearings(player, (0, 0, 0))) == [dict(heading="N", yards=12)]
 
 
@@ -292,3 +292,55 @@ def test_adviser_navigation_scope_must_be_explicit():
     assert parse(move)["actions"] == [propose("move_by_bearing", heading="S", yards=30)]
     assert subgoals.objective(parse(goal))
     assert not subgoals.objective(parse(propose("explore_for", **args, scope="one_viewpoint")))
+
+
+def test_route_previews_bound_io_and_keep_unpreviewed_candidates():
+    import asyncio
+
+    from wowswarm.evaluation.local_navigation import CandidatePaths
+    from wowswarm.runtime.task_planner import Candidate, Fact, Operator
+
+    here = (0, 0, 0)
+    state = dict(
+        character=dict(map_id=0, alive=True),
+        nearby=[
+            dict(
+                type="creature",
+                alive=True,
+                static_faction_reaction="hostile",
+                position=dict(x=40, y=0, z=0),
+                guid="0xa",
+            )
+        ],
+    )
+    goal = Fact("discovered")
+    plans = []
+    for yards in [10, 10, *range(11, 20)]:
+        op = Operator(
+            "move_by_bearing", dict(heading="N", yards=yards), frozenset(), frozenset({goal})
+        )
+        plans.append(Candidate(goal, (op,), 1))
+    batch = CandidatePaths()
+    seen = []
+
+    async def project(*point, **kw):
+        return point
+
+    async def route(point):
+        seen.append(point)
+        if point[0] == 10:
+            raise TimeoutError
+        return [here, point]
+
+    def assess(snapshot, skill, path, intended):
+        return dict(cost=0.25 if path[-1][0] < 19 else 0, threats=[])
+
+    assert batch.compare(state, plans, {}, here, assess, {}) == ([], {})
+    asyncio.run(batch.preview(SimpleNamespace(project_walkable=project, walkable_route=route)))
+    assert len(seen) == len(set(seen)) == 8
+    ranked, diagnostics = batch.compare(state, plans, {}, here, assess, {})
+    assert not batch.pending and len(ranked) == len(plans)
+    assert ranked[0].steps[0].inputs["yards"] == 19
+    assert [diagnostics[id(p.steps[0])]["path"] for p in plans] == (
+        ["direct_estimate"] * 2 + ["navmesh"] * 7 + ["direct_estimate"] * 2
+    )

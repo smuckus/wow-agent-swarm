@@ -265,7 +265,13 @@ character, area, health, resource and XP. Inventory and equipment page through
 long lists. The inventory header shows current gold, silver and copper.
 Equipment shows the mean remaining durability percentage across equipped
 items with a durability limit. Broken gear counts as zero. A dash indicates
-missing data or no equipment that wears down. The right side shows the following information.
+missing data or no equipment that wears down.
+
+The right side keeps the running skill and its arguments at the top and
+session totals at the bottom. The details between them scroll at 18 pixels
+per second when they exceed the available height. The feed pauses for 3.5
+seconds at each end and fades back to the start. The thin mint bar shows
+the visible portion. Changing the watched character starts a new pass.
 
 * **Current task** shows the long-term goal, active skill, arguments and last
   finished step. An interruption can put a different skill on top of the plan.
@@ -290,15 +296,18 @@ missing data or no equipment that wears down. The right side shows the following
   Search uses the character's discovered map and latest viewpoint. Vision runs
   can display their submitted map. The footer counts quest rewards, deaths and
   distance from the recorded journal.
+* **Last conversation** keeps the latest answered exchange for each character.
+  A pending question appears separately. The dashboard retains the last reply
+  in memory across overlay refreshes and camera switches until another reply
+  arrives, the character expires from telemetry, or the dashboard restarts.
+* **Live consultation** shows the ongoing investigation, its tool requests
+  and evidence, and the suggested next test. Recorded replays still use the
+  full canvas.
 
-The survival section occupies a fixed space that can temporarily show a
-progress warning, learning update or pending planner call. Add future sources
-such as peer answers or consultation results in `contextNote` in
-[stream-overlay.js](../src/wowswarm/dashboard/stream-overlay.js). Keep the
-source, status and short public summary together. Keep unverified advice
-separate from the executed action and its result. Avoid adding more rows to the
-720p layout. Older clients without `local_plan` still show the checkpoint,
-active skill and previous result. They omit option counts and ranking time.
+Add new detail sections inside `#telemetry-feed` with a stable section element
+so that changes above the visible content can preserve the reader’s place.
+Older clients without `local_plan` still show the checkpoint, active skill and
+previous result. They omit option counts and ranking time.
 
 Switch back to the clean SoloCraft scene to restore the full-size game for all viewers.
 

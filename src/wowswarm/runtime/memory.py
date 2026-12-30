@@ -649,7 +649,9 @@ class AgentMemory:
             )
         return {"key": evidence, "name": name, "annotation": kind}
 
-    def search(self, scope, text="", *, offset=0, limit=6, automatic=False, kinds=()):
+    def search(
+        self, scope, text="", *, offset=0, limit=6, automatic=False, kinds=(), include_partial=False
+    ):
         """Find bounded matches, ordered by overlap and then recency."""
         terms = _tokens(text) if automatic else re.findall(r"\S+", text.casefold())[:18]
         if automatic and not terms:
@@ -686,7 +688,11 @@ class AgentMemory:
             SELECT kind, key, name, data, first_seen, observed_at, source,
                    confidence, ({ranking}) AS relevance FROM records WHERE {where}
         )"""
-        priority = "WHERE relevance = (SELECT max(relevance) FROM eligible)" if automatic else ""
+        priority = (
+            "WHERE relevance = (SELECT max(relevance) FROM eligible)"
+            if automatic and not include_partial
+            else ""
+        )
         parameters = (*terms, scope, *terms, *kinds)
         with self._connect() as db:
             total = db.execute(

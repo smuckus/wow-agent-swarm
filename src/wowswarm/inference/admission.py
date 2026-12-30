@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
+from . import broker_client
 from .backend import InferenceUnavailable, ModelBackend, ModelReply
 
 type BackgroundLane = Literal["learning", "map_search", "social", "consultation"]
@@ -29,15 +30,28 @@ class AdmissionLease:
     deadline: float
     on_timeout: Callable[[], None]
     used: bool = False
+    connection: broker_client.ChatTransport | None = None
 
-    async def run[T](self, query: Callable[[], Awaitable[T]]) -> T:
+    async def run[T](
+        self,
+        query: Callable[[], Awaitable[T]],
+        *,
+        activity: tuple[str, str, str, str] | None = None,
+    ) -> T:
         if self.used:
             raise RuntimeError("an admission slot serves one request")
         self.used = True
         limit = asyncio.timeout_at(self.deadline)
         try:
             async with limit:
-                return await query()
+                if self.connection is None:
+                    return await query()
+                self.connection.activity = [activity[0], *activity[2:]] if activity else []
+                token = broker_client.transport.set(self.connection)
+                try:
+                    return await query()
+                finally:
+                    broker_client.transport.reset(token)
         except TimeoutError as exc:
             if not limit.expired():
                 raise
@@ -190,48 +204,23 @@ class BackgroundBackend:
 
 
 class ProcessSocialAdmission:
-    """FIFO for process-isolated CPU planners sharing social and consultation inference.
+    """One socket per request to the fleet's shared round-robin worker."""
 
-    A ticket has no character identity or payload. Each live owner holds a
-    kernel lock, so another worker can recover the queue after a crash.
-    """
-
-    def __init__(self, directory, timeout=155):
+    def __init__(self, directory, timeout=155, *, activity_path=None):
+        self.activity_path = activity_path
         self.directory = directory
         self.timeout = timeout
 
     @asynccontextmanager
     async def lease(self, agent, *, planner, lane):
-        import fcntl
-        import time
-        import uuid
-
         if planner or lane not in ("social", "consultation"):
             raise ValueError("only social and consultation calls use this fleet gate")
-        self.directory.mkdir(exist_ok=True)
         loop = asyncio.get_running_loop()
         start = loop.time()
-        token = uuid.uuid4().hex
-        scratch = self.directory / token
-        with scratch.open("xb") as handle, (self.directory / "slot").open("a") as slot:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            ticket = self.directory / f"{time.monotonic_ns():020}-{token}.ticket"
-            scratch.rename(ticket)
-            try:
-                while True:
-                    first = min(self.directory.glob("*.ticket"))
-                    try:
-                        if first == ticket:
-                            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        with first.open("rb") as older:
-                            fcntl.flock(older, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            first.unlink(missing_ok=True)
-                    except FileNotFoundError:
-                        continue
-                    except BlockingIOError:
-                        await asyncio.sleep(0.2)
-                now = loop.time()
-                yield AdmissionLease(now - start, now + self.timeout, lambda: None)
-            finally:
-                ticket.unlink(missing_ok=True)
+        async with broker_client.request(
+            self.directory, self.activity_path, agent, lane, self.timeout
+        ) as connection:
+            now = loop.time()
+            yield AdmissionLease(
+                now - start, now + self.timeout, lambda: None, connection=connection
+            )

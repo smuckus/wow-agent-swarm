@@ -604,3 +604,94 @@ def test_persistent_search_after_travel_is_gated_by_arrival_and_resumes(tmp_path
         assert coach.summary()["attempts"] == 2
 
     asyncio.run(run())
+
+
+def test_cooldown_backoff_survives_restart_and_resets_on_advice(tmp_path, monkeypatch):
+    from wowswarm.evaluation import local_consultation
+
+    monkeypatch.setattr(local_consultation.random, "uniform", lambda a, b: (a + b) / 2)
+    gate = InferenceAdmission(slots=1)
+    _, coach, _, _ = scenario(tmp_path, gate)
+    for delay in (210, 420, 840, 840):
+        coach._defer("episode", "failed")
+        assert coach.next_allowed - time.time() == pytest.approx(delay, abs=1)
+        _, restarted, _, _ = scenario(tmp_path, gate)
+        assert restarted.next_allowed == coach.next_allowed
+        coach = restarted
+    coach._defer("new", "cancelled")
+    assert coach.failures == 1
+    coach._defer("new", "plan")
+    assert coach.failures == 0
+    assert coach.next_allowed - time.time() == pytest.approx(900, abs=1)
+
+
+def test_hour_cooldown_is_shortened_once_and_not_redrawn_on_restart(tmp_path):
+    gate = InferenceAdmission(slots=1)
+    _, coach, _, _ = scenario(tmp_path, gate)
+    coach.path.write_text(
+        json.dumps(dict(owner=coach.ledger.owner, next_allowed=time.time() + 3200))
+    )
+    _, migrated, _, _ = scenario(tmp_path, gate)
+    assert 119 <= migrated.next_allowed - time.time() <= 300
+    _, again, _, _ = scenario(tmp_path, gate)
+    assert again.next_allowed == migrated.next_allowed
+
+
+def test_failed_call_can_retry_and_translate_at_the_shared_context_size(tmp_path):
+    async def run():
+        gate = InferenceAdmission(slots=1)
+        _, coach, events, decide = scenario(tmp_path, gate)
+        sizes = []
+
+        async def chat(client, payload):
+            sizes.append(payload["options"]["num_ctx"])
+            if len(sizes) == 1:
+                raise TimeoutError
+            return await answer(client, payload)
+
+        coach._request = chat
+        decide()
+        await coach.job
+        assert 119 <= coach.next_allowed - time.time() <= 300
+        assert events[-1]["kind"] == "consultation_failed"
+        old = coach.job
+        decide()
+        assert coach.job is old
+        coach.next_allowed = 0
+        decide()
+        await coach.job
+        assert coach.plan and coach.failures == 0
+        assert sizes == [32768] * 4
+        assert 719 <= coach.next_allowed - time.time() <= 1080
+
+    asyncio.run(run())
+
+
+def test_live_adviser_and_translation_get_bag_state_without_vendor_forecast(tmp_path):
+    async def run():
+        state, coach, _, decide = scenario(tmp_path, InferenceAdmission(slots=1))
+        state.update(
+            storage_capacity=dict(free_slots=0, empty_bag_slots=0),
+            inventory=[dict(name="Pearl", count=2)],
+        )
+        state["quests"][7]["details"] = "x" * 3000 + "Head south."
+        inputs = []
+
+        async def chat(client, payload):
+            if len(payload["messages"]) == 2:
+                inputs.append(json.loads(payload["messages"][-1]["content"]))
+                return await answer(client, payload)
+            assert "q7" in payload["messages"][-1]["content"]
+            return dict(message=dict(content="q7: Search for Bell to the south."))
+
+        coach._request = chat
+        decide()
+        await coach.job
+        assert len(inputs) == 2
+        for data in inputs:
+            assert data["free_slots"] == data["empty_bag_slots"] == 0
+            assert data["inventory"] == [dict(name="Pearl", count=2)]
+            assert data["quest_context"][0]["details"].endswith("Head south.")
+            assert data["quest_context"][0]["remaining_counters"][0]["name"] == "Bell"
+
+    asyncio.run(run())

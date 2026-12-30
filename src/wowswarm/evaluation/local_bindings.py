@@ -2,6 +2,7 @@
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
+from wowswarm.client.quests import ready_for_turn_in
 
 from .local_actions import item_bindings
 from .quest_actions import action, pair
@@ -80,7 +81,7 @@ def bindings(state, sightings, scores, entries):
         if status.get("failed") or not info.get("objective_text"):
             continue
         # Server dialogue can offer a reward without setting the packed quest bit.
-        complete = bool(status.get("complete") or q in offered)
+        complete = ready_for_turn_in(state, q) or q in offered
         doc = text(
             dict(
                 title=info.get("title"),

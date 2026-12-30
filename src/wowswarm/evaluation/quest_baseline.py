@@ -81,6 +81,8 @@ from wowswarm.runtime.navigation_recovery import (
     recover_geometry,
     unstuck,
 )
+from wowswarm.runtime.objective_outcomes import reward_inputs
+from wowswarm.runtime.prediction import Example
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.scheduler import REACTION_INTERRUPTED, SkillStop
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
@@ -97,8 +99,8 @@ from wowswarm.runtime.search_map import (
 from wowswarm.runtime.services import (
     SEARCH_KINDS,
     repair_shortfall,
+    sale_stacks,
     service_context,
-    spare_junk,
 )
 from wowswarm.runtime.spatial import dot_location
 from wowswarm.runtime.survey import SPEC as SURVEY_SPEC
@@ -644,9 +646,9 @@ GAME_ACTIONS = (
     "loot_money",
     "release_loot",
 )
-VENDOR_SKILLS = ("open_vendor", "buy", "sell")
+VENDOR_SKILLS = ("open_vendor", "buy", "sell", "discard")
 DIALOG_OPTION_SKILL = "choose_dialog_option"
-VENDOR_ACTIONS = ("list_vendor_stock", "buy_item", "sell_item")
+VENDOR_ACTIONS = ("list_vendor_stock", "buy_item", "sell_item", "destroy_item")
 
 
 OBSERVED_TARGET_ACTIONS = frozenset(
@@ -1683,14 +1685,21 @@ class TrialTracker:
         self.data["rewards"] = {str(key): value for key, value in rewards.items()}
         self._save()
 
-    def restore_quest_history(self, journal: Path) -> dict[int, dict]:
+    def restore_quest_history(self, journal: Path, history=None) -> dict[int, dict]:
         """Read previously observed offers and recover names for old reward receipts."""
         rewards = self.rewards
         missing = {quest for quest, reward in rewards.items() if not reward.get("title")}
         restored, offers, givers = {}, {}, {}
+        # Upgrade existing bounded histories from this character's own journal once.
+        bootstrap = history and history.training and not history.model.private.get("quest:reward")
+        owner = json.dumps(history.owner).encode() if bootstrap else None
+        info = {}
+        level = session = None
         with suppress(OSError), journal.open("rb") as stream:
             for line in stream:
-                if not any(
+                if not (
+                    owner and (b'"entered_world"' in line or (owner in line and b'"level"' in line))
+                ) and not any(
                     kind in line
                     for kind in (
                         b'"quest_info"',
@@ -1706,6 +1715,30 @@ class TrialTracker:
                     continue
                 if not isinstance(row, dict):
                     continue
+                if bootstrap:
+                    kind = row.get("kind")
+                    if kind == "entered_world":
+                        session = (
+                            row.get("journal_id") if row.get("guid") == history.owner else None
+                        )
+                        level = None
+                    if session and row.get("journal_id") == session:
+                        if (
+                            kind == "unit_changed"
+                            and row.get("guid") == history.owner
+                            and row.get("level")
+                        ):
+                            level = row["level"]
+                        if kind == "quest_info":
+                            info[row["quest_id"]] = row
+                        if kind == "quest_rewarded" and row.get("experience_reward") is not None:
+                            inputs = reward_inputs(info.get(row["quest_id"], {}), level)
+                            if inputs:
+                                sample = Example(
+                                    "quest:reward", inputs, {"xp": row["experience_reward"]}
+                                )
+                                history.training.remember(sample)
+                                history.model.learn(sample)
                 if row.get("kind") == "quest_accepted":
                     if row.get("giver_name") and row.get("map_id") is not None:
                         givers[row["guid"]] = (row["giver_name"], row["map_id"])
@@ -1983,7 +2016,8 @@ class QuestBaseline:
         self.results: dict[str, SkillResult] = {}
         self._active_step_id: str | None = None
         self.remembered_quest_offers = self.tracker.restore_quest_history(
-            memory_journal or self.state_dir / "client.jsonl"
+            memory_journal or self.state_dir / "client.jsonl",
+            self.predictions.history if self.predictions and local_planner else None,
         )
         self.rewards = self.tracker.rewards
         self.recent = self._recent_actions()
@@ -2079,6 +2113,7 @@ class QuestBaseline:
             self.skill_specs = {**self.skill_specs, "explore_for": spec}
         self.town_survey = None
         if local_exploration:
+            self.search_map.exploration.sightings = self.sightings
             self.town_survey = TownSurvey(self.search_map.exploration, self.sightings)
             self.skill_specs["survey_services"] = SURVEY_SPEC
         dream_points = {
@@ -2378,7 +2413,7 @@ class QuestBaseline:
             "approach_known_target": GOTO_SKILL_REVISION,
             "use": USE_SKILL_REVISION,
             "rest": REST_SKILL_REVISION,
-            "loot": "56",
+            "loot": "57",
             "choose_dialog_option": "56",
             "search_nearby": "56",
             "move_by_bearing": "56",
@@ -2703,6 +2738,7 @@ class QuestBaseline:
                         "args": record["args"],
                         "result": record["result"],
                         "position": record["position"],
+                        **({"no_path": True} if record.get("no_path") else {}),
                         **(
                             {"unfunded_repair": record["unfunded_repair"]}
                             if record.get("unfunded_repair")
@@ -2806,7 +2842,7 @@ class QuestBaseline:
                     "approach_known_target": GOTO_SKILL_REVISION,
                     "use": USE_SKILL_REVISION,
                     "rest": REST_SKILL_REVISION,
-                    "loot": "56",
+                    "loot": "57",
                 }.get(ref.name, BUILTIN_SKILL_REVISION),
             )
             if ref.revision == "1" and ref.name in self.skill_specs
@@ -3091,7 +3127,7 @@ class QuestBaseline:
 
     def _remember_sighting_events(self, events: list[dict]) -> None:
         # Use only visual contacts. A minimap tooltip or streamed template never
-        # supplies a position. Do not reapply an old event after goto invalidates it.
+        # supplies a position.
         changed = False
         for event in events:
             if event["sequence"] <= self._sighting_cursor:
@@ -3149,7 +3185,7 @@ class QuestBaseline:
                 ("equip", (snapshot.get("storage_capacity") or {}).get("bags_to_equip")),
                 (
                     "sell",
-                    (unfunded and spare_junk(snapshot))
+                    (unfunded and sale_stacks(snapshot))
                     or (snapshot.get("storage_capacity") or {}).get("free_slots") == 0,
                 ),
                 ("repair", broken and not unfunded),
@@ -3762,9 +3798,21 @@ class QuestBaseline:
                 return brief | _consultation_location(snapshot)
         return None
 
-    def _local_choice(self, snapshot, observed_inputs, blocked, entries):
+    def _local_choice(self, snapshot, observed_inputs, blocked, entries, authored=()):
+        specs = {
+            **self.skill_specs,
+            **{
+                card.ref.name: dict(
+                    input_schema=card.inputs, defaults=card.defaults, tags=card.tags
+                )
+                for card in authored
+                if card.ref.name not in self.skill_specs
+                and not (card.trial_status and self.library.selection_blocked(card.ref))
+            },
+        }
+
         def effects(name):
-            if name not in self.skill_specs or name in blocked:
+            if name not in specs or name in blocked:
                 return ()
             return self.library.describe(self.library.latest(name).ref).effects
 
@@ -3780,13 +3828,22 @@ class QuestBaseline:
             else None,
             sightings=self.sightings,
             recent=self.recent,
-            specs=self.skill_specs,
+            specs=specs,
             blocked=blocked,
             assess_pull=self.survival.assess_pull if self.survival else None,
+            assess_route=self.survival.assess_route
+            if self.survival and self.predictions and self.predictions.mode == "active"
+            else None,
             require_routes=True,
         )
-        if self.local_planner.probe_request:
+        if self.local_planner.probe_request or self.local_planner.paths.pending:
             return None
+        if self.predictions and selected:
+            self.predictions.history.quest_intent = (
+                "skill:" + selected.skill,
+                selected.inputs,
+                tuple(row["quest"] for row in options[0].get("quest_forecast", ())),
+            )
         self.telemetry.set_plan_choices(options)
         if adventure := self.local_planner.adventure:
             progress = dict(**adventure.context, blockers=adventure.blockers)
@@ -4234,11 +4291,24 @@ class QuestBaseline:
                         snapshot, self.sightings, score, threshold, entries
                     ):
                         continue
+                    adventure = self.local_planner.adventure
+                    if adventure and await adventure.inventory.preview(
+                        self.player,
+                        snapshot,
+                        self.sightings,
+                        bool(adventure.blocked_rewards),
+                        bool(self.predictions and self.predictions.mode == "active"),
+                    ):
+                        continue
                     selected = self._local_choice(
-                        snapshot, observed_inputs, stalled | unavailable_actions.keys(), entries
+                        snapshot,
+                        observed_inputs,
+                        stalled | unavailable_actions.keys(),
+                        entries,
+                        authored,
                     )
                     if selected is None:
-                        if self.local_planner.probe_request:
+                        if self.local_planner.probe_request or self.local_planner.paths.pending:
                             await self.local_planner.preview_moves(self.player)
                             continue
                         await asyncio.sleep(0.5)
@@ -4849,6 +4919,17 @@ class QuestBaseline:
                     **contact,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
+                if (
+                    self.local_planner
+                    and status in ("failed", "needs_replan")
+                    and any(
+                        event.get("result") == "no_path"
+                        for event in self.player.events(
+                            ("move_failed",), after=previous_snapshot["event_sequence"]
+                        )
+                    )
+                ):
+                    recent["no_path"] = True
                 if self.observe_step is not None:
                     await self.observe_step(
                         {

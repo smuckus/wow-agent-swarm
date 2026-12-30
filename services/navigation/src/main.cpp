@@ -34,6 +34,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "DetourCommon.h"
@@ -133,6 +135,7 @@ class MapMesh {
       error = "navmesh query init failed";
       return false;
     }
+    outdoor_ = map_id == 0 || map_id == 1;
     filter_.setIncludeFlags(kNavGround | kNavWater);
     filter_.setExcludeFlags(kNavMagma | kNavSlime | kNavSteepSlopes);
     return true;
@@ -140,10 +143,51 @@ class MapMesh {
 
   int tiles() const { return tiles_; }
 
+  // Query the complete, filtered mesh, including cross-tile links. A small
+  // polygon on a large surface is fine. Only reject a *whole* isolated patch.
+  // Never remove polygons before projection: that can snap a point through a
+  // wall or onto a different floor. This runs under the existing per-map lock.
+  bool pocket(dtPolyRef seed) {
+    if (!outdoor_) return false;
+    auto known = pockets_.find(seed);
+    if (known != pockets_.end()) return known->second;
+    constexpr size_t max_polys = 64;
+    constexpr float max_span = 48.f;
+    std::vector<dtPolyRef> queue{seed};
+    std::unordered_set<dtPolyRef> seen{seed};
+    float lo_x = INFINITY, hi_x = -INFINITY, lo_y = INFINITY, hi_y = -INFINITY;
+    bool isolated = true;
+    for (size_t i = 0; i < queue.size(); ++i) {
+      const dtMeshTile* tile;
+      const dtPoly* poly;
+      mesh_->getTileAndPolyByRefUnsafe(queue[i], &tile, &poly);
+      for (int j = 0; j < poly->vertCount; ++j) {
+        const auto v = from_detour(&tile->verts[3 * poly->verts[j]]);
+        lo_x = std::min(lo_x, v.x);
+        hi_x = std::max(hi_x, v.x);
+        lo_y = std::min(lo_y, v.y);
+        hi_y = std::max(hi_y, v.y);
+      }
+      if (hi_x - lo_x > max_span || hi_y - lo_y > max_span || queue.size() > max_polys) {
+        isolated = false;
+        break;
+      }
+      for (auto j = poly->firstLink; j != DT_NULL_LINK; j = tile->links[j].next) {
+        const auto ref = tile->links[j].ref;
+        if (ref && query_->isValidPolyRef(ref, &filter_) && seen.insert(ref).second)
+          queue.push_back(ref);
+      }
+    }
+    if (pockets_.size() >= 65536) pockets_.clear();
+    pockets_[seed] = isolated;
+    return isolated;
+  }
+
   bool nearest(const Vec3& point, const float* extents, dtPolyRef* ref, Vec3* found) {
     float p[3], closest[3];
     to_detour(point, p);
     if (dtStatusFailed(query_->findNearestPoly(p, extents, &filter_, ref, closest)) || !*ref) return false;
+    if (pocket(*ref)) return false;
     *found = from_detour(closest);
     return true;
   }
@@ -234,6 +278,8 @@ class MapMesh {
   dtNavMeshQuery* query_ = nullptr;
   dtQueryFilter filter_;
   int tiles_ = 0;
+  bool outdoor_ = false;
+  std::unordered_map<dtPolyRef, bool> pockets_;
 };
 
 class Navigator {

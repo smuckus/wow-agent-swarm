@@ -343,7 +343,13 @@ async def local_agent(name):
     with (ROOT / name / "agent.lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         print(f"Local planner for {name}, pid {os.getpid()}", flush=True)
-        await play(entry, stop, asyncio.Event(), ProcessSocialAdmission(ROOT / ".social-admission"))
+        activity = (
+            Path(SETTINGS.data_dir) / "dashboard/inference/current.json"
+            if SETTINGS.data_dir and os.getenv("WOWSWARM_SOCIAL_OVERLAY") == "1"
+            else None
+        )
+        gate = ProcessSocialAdmission(ROOT / ".social-admission", activity_path=activity)
+        await play(entry, stop, asyncio.Event(), gate)
 
 
 async def run():

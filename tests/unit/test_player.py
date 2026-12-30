@@ -294,3 +294,20 @@ def test_player_spellbook_scales_rage_cost_for_ready_check(tmp_path, monkeypatch
 
     client.objects.objects[1].fields[F.UNIT_POWER2] = 140
     assert player.spellbook()[0]["ready"] is False
+
+
+def test_recreated_self_keeps_login_identity_before_name_query():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 7
+    client._player_names[7] = "Ada"
+    player = PlayerAPI(client)
+    for kind in (wm.UpdateType.CREATE_OBJECT, wm.UpdateType.CREATE_OBJECT2):
+        update = SimpleNamespace(
+            update_type=kind,
+            object_type=wm.ObjectType.PLAYER,
+            guid3=7,
+            movement2=None,
+            mask2=SimpleNamespace(fields={F.UNIT_HEALTH: 100}),
+        )
+        client._on_SMSG_UPDATE_OBJECT(SimpleNamespace(objects=[update]))
+        assert player.snapshot()["character"]["name"] == "Ada"

@@ -141,9 +141,9 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
         # Vanilla implicit targets: hostile unit, caster's area, friendly
         # unit, caster or party. Do not infer combat spells from names.
         combat_target = ""
-        if not row[6] & (0x80 | 0x20) and any(
-            e in (2, 6, 10, 17, 30, 31, 58, 96, 121) for e in effects
-        ):
+        # Bind by implicit target, independently of whether we can estimate
+        # the effect magnitude (e.g. server-scripted heals).
+        if not row[6] & (0x20 | 0x40 | 0x80):  # trade sublist, passive, hidden
             if any(6 in t for t in targets):
                 combat_target = "enemy"
             elif targets == {(22, 15)}:

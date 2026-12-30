@@ -75,7 +75,8 @@ def observed_quest_counts(status: dict, info: dict, inventory: list[dict]) -> li
             for item in inventory
             if int(item.get("entry") or 0) == item_id
         )
-        counts[index] = max(counts[index], min(owned, item_required))
+        if not (objective.get("kill_count") or objective.get("gameobject_count")):
+            counts[index] = min(owned, item_required)
     return counts
 
 
@@ -84,22 +85,40 @@ def quest_objectives_satisfied(status: dict, info: dict, inventory: list[dict]) 
     objectives = info.get("objectives")
     if not isinstance(objectives, list):
         return False
-    counts = observed_quest_counts(status, info, inventory)
+    if status.get("failed"):
+        return False
+    counts = status.get("counts") or []
     has_requirement = False
     for index, objective in enumerate(objectives[:4]):
         if not isinstance(objective, dict):
             continue
-        kill_required = int(objective.get("kill_count") or 0)
-        if kill_required > 0:
+        # The item and unit/object columns are independent even at the same
+        # index. Only unit/object progress uses the packed six-bit counters.
+        required = objective.get("kill_count") or objective.get("gameobject_count") or 0
+        if required:
             has_requirement = True
-            if counts[index] < kill_required:
+            if index >= len(counts) or (counts[index] or 0) < required:
                 return False
-        item_required = int(objective.get("required_item_count") or 0)
-        if item_required > 0:
+        item_required = objective.get("required_item_count") or 0
+        if item_required:
+            item = objective.get("required_item_id")
+            if not item or item == info.get("source_item_id"):
+                return False
             has_requirement = True
-            if counts[index] < item_required:
+            if sum(r.get("count", 0) for r in inventory if r.get("entry") == item) < item_required:
                 return False
     return has_requirement
+
+
+def ready_for_turn_in(state: dict, quest: int) -> bool:
+    """Client evidence to seek a recipient. Only a server receipt confirms the reward."""
+    status = state["quest_log"][quest]
+    return not status.get("failed") and bool(
+        status.get("complete")
+        or quest_objectives_satisfied(
+            status, state["quests"].get(quest, {}), state.get("inventory", [])
+        )
+    )
 
 
 def observation(value):

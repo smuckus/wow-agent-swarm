@@ -2,12 +2,16 @@
 
 import asyncio
 import json
+import random
 import time
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 
 import httpx
 
+from wowswarm.dashboard import shared_model
+from wowswarm.inference import broker_client
+from wowswarm.inference.ollama import FLEET_CONTEXT
 from wowswarm.runtime.blockers import progress_key, questions
 from wowswarm.runtime.services import search_satisfied
 
@@ -15,7 +19,8 @@ from . import consultation, subgoals
 from .local_navigation import adviser_specs, traversal_guide
 from .quest_skills import QuestSkills
 
-COOLDOWN = 3600
+ADVICE_DELAY = (720, 1080)
+RETRY_DELAY = (120, 300)
 INFERENCE_SECONDS = 180
 MAX_AGE = 900
 SOCIAL_GRACE = 180
@@ -33,12 +38,17 @@ class LocalConsultant:
         self.history = deque(maxlen=256)
         self.job = self.plan = self.chosen = self.scope = None
         self.next_allowed = 0
+        self.retry_episode = None
+        self.failures = 0
+        self.admitted = False
         self.followups = 0
         self.review = None
         if path.exists():
             saved = json.loads(path.read_text())
             if saved["owner"] == ledger.owner:
                 self.next_allowed = saved["next_allowed"]
+                self.retry_episode = saved.get("retry_episode")
+                self.failures = saved.get("failures", 0)
                 if saved.get("goal") == ledger.goal and saved.get("scope"):
                     self.scope, self.plan = saved["scope"], saved["plan"]
                     self.review, self.followups = saved["review"], saved["followups"]
@@ -55,6 +65,34 @@ class LocalConsultant:
                     ):
                         self._finish("already attempted")
 
+                if "failures" not in saved and self.next_allowed > time.time():
+                    # One-time migration of the old hour-long, admission-based window.
+                    window = ADVICE_DELAY if self.plan else RETRY_DELAY
+                    self.next_allowed = min(
+                        self.next_allowed, time.time() + random.uniform(*window)
+                    )
+                    self._save()
+
+    def _defer(self, episode, outcome):
+        if outcome == "plan":
+            self.retry_episode = None
+            self.failures = 0
+            delay = random.uniform(*ADVICE_DELAY)
+        else:
+            self.failures = self.failures + 1 if self.retry_episode == episode else 1
+            self.retry_episode = episode
+            delay = random.uniform(*RETRY_DELAY) * 2 ** min(2, self.failures - 1)
+        self.next_allowed = time.time() + delay
+        self._save()
+        self.audit(
+            "consultation_cooldown",
+            episode=episode,
+            outcome=outcome,
+            failures=self.failures,
+            seconds=round(delay, 1),
+            until=self.next_allowed,
+        )
+
     def _save(self):
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(
@@ -63,6 +101,8 @@ class LocalConsultant:
                     owner=self.ledger.owner,
                     goal=self.ledger.goal,
                     next_allowed=self.next_allowed,
+                    retry_episode=self.retry_episode,
+                    failures=self.failures,
                     scope=self.scope if self.plan or self.review else None,
                     plan=self.plan,
                     review=self.review,
@@ -228,6 +268,7 @@ class LocalConsultant:
 
     async def _run(self, state, brief, progress):
         episode = brief["episode"]
+        self.admitted = False
         try:
             async with asyncio.timeout(self.scope["until"] - time.time()):
                 events = self.player.events(
@@ -255,6 +296,15 @@ class LocalConsultant:
                 )
                 case.brief["road_headings_in_reach"] = QuestSkills._road_headings(state)
                 case.brief["position"] = state["character"].get("position")
+                # Capacity is observed even when no vendor visit was evaluated.
+                capacity = state.get("storage_capacity") or {}
+                case.brief["free_slots"] = capacity.get("free_slots", case.brief["free_slots"])
+                case.brief["empty_bag_slots"] = capacity.get("empty_bag_slots")
+                case.brief["inventory"] = [
+                    {k: i[k] for k in ("name", "count", "category") if k in i}
+                    for i in state.get("inventory", ())
+                    if i.get("name")
+                ]
                 case.brief["location"] = state["character"].get("location")
                 case.brief["usable_items"] = [
                     dict(item=i["name"], description=i["activation"].get("description"))
@@ -268,7 +318,7 @@ class LocalConsultant:
                     target_step["args"].setdefault("quest", self.scope["quest"])
                 if not self.scope:
                     raise Superseded
-                if not self.ledger.acknowledge(episode, actions=steps) and not self.review:
+                if self.ledger.state.get("episode") != episode and not self.review:
                     raise Superseded
                 self.audit(
                     "consultation_advice",
@@ -281,6 +331,7 @@ class LocalConsultant:
                 )
                 self.review = None
                 if plan:
+                    self.ledger.acknowledge(episode, actions=steps)
                     question = case.brief["original_question"]
                     self.plan = dict(
                         plan,
@@ -291,17 +342,18 @@ class LocalConsultant:
                         advice=report["full_advice"],
                     )
                     self.audit("subgoal_started", episode=episode, **self.summary())
-                self._save()
-        except Superseded:
+                self._defer(episode, "plan" if plan else "no_actions")
+        except (Superseded, asyncio.CancelledError) as exc:
+            if self.admitted:
+                self.review = None
+                self._defer(episode, "cancelled")
             self.audit("consultation_cancelled", episode=episode)
-        except asyncio.CancelledError:
-            self.audit("consultation_cancelled", episode=episode)
-            raise
+            if isinstance(exc, asyncio.CancelledError):
+                raise
         except Exception as exc:
             self.review = None
             # The CPU loop and survival controller must survive a failed tool or backend.
-            self.next_allowed = max(self.next_allowed, time.time() + 60)
-            self._save()
+            self._defer(episode, "failed")
             self.audit(
                 "consultation_failed",
                 episode=episode,
@@ -312,7 +364,6 @@ class LocalConsultant:
     async def _investigate(self, case):
         case.automatic = True
         episode = case.brief["episode"]
-        admitted = False
         remaining = INFERENCE_SECONDS
         async with httpx.AsyncClient() as client:
 
@@ -324,26 +375,34 @@ class LocalConsultant:
                         )
 
             async def turn(payload):
-                nonlocal admitted, remaining
+                nonlocal remaining
                 async with self.admission.lease(
                     self.ledger.owner, planner=False, lane="consultation"
                 ) as slot:
                     if not self.scope or (not self.review and not self.ledger.pending()):
                         raise Superseded
-                    if not admitted:
-                        self.next_allowed = time.time() + COOLDOWN
-                        self._save()
-                        admitted = True
+                    self.admitted = True
                     self.audit(
                         "consultation_admitted",
                         episode=episode,
                         queue_seconds=slot.queue_seconds,
                         translating="format" in payload,
+                        free_slots=case.brief.get("free_slots"),
+                        declined_skill=(case.brief.get("declined_plan") or {}).get("skill"),
                     )
                     start = time.monotonic()
                     try:
+                        task = "Reviewing results" if self.review else "Investigating"
+                        if "format" in payload:
+                            task = "Planning next steps"
+                        detail = shared_model.blocker(
+                            case.brief["original_question"], case.brief["signals"]
+                        )
                         async with asyncio.timeout(remaining):
-                            return await slot.run(lambda: self._request(client, payload))
+                            return await slot.run(
+                                lambda: self._request(client, payload),
+                                activity=(case.name, self.model, task, detail),
+                            )
                     finally:
                         remaining -= time.monotonic() - start
 
@@ -425,7 +484,7 @@ class LocalConsultant:
                     stream=False,
                     think=False,
                     format=subgoals.adviser_format(self.specs),
-                    options=dict(num_ctx=4096, num_predict=384, temperature=0, seed=42),
+                    options=dict(num_ctx=FLEET_CONTEXT, num_predict=384, temperature=0, seed=42),
                     messages=messages,
                 )
             )
@@ -440,7 +499,12 @@ class LocalConsultant:
             return report, plan
 
     async def _request(self, client, payload):
-        resp = await client.post("http://127.0.0.1:11434/api/chat", json=payload, timeout=120)
+        if transport := broker_client.transport.get():
+            async with httpx.AsyncClient(transport=transport) as broker:
+                async with asyncio.timeout(120):
+                    resp = await broker.post(broker_client.CHAT, json=payload)
+        else:
+            resp = await client.post(broker_client.CHAT, json=payload, timeout=120)
         return resp.raise_for_status().json()
 
     def unavailable(self, reason):

@@ -15,10 +15,11 @@ from types import SimpleNamespace
 from wowswarm.client.factions import faction_catalog
 from wowswarm.client.objects import UNIT_FLAG_IN_COMBAT
 from wowswarm.evaluation.outcome_policy import PredictivePolicy
-from wowswarm.evaluation.survival import SurvivalPolicy, _exposures
+from wowswarm.evaluation.survival import SurvivalPolicy
 from wowswarm.runtime.commitment import Commitment
 from wowswarm.runtime.consequences import effects
 from wowswarm.runtime.prediction import SCALES, Example, OutcomeModel, target_unit
+from wowswarm.runtime.route_risk import route_exposures
 
 
 def score(policy, snapshot, target, route=False, inputs=None, action="skill:fight"):
@@ -27,7 +28,8 @@ def score(policy, snapshot, target, route=False, inputs=None, action="skill:figh
     )
     choice = policy._preferred(options)["name"]
     if route:
-        choice = "defer" if policy.exposed(snapshot, target, "balanced") else "proceed"
+        # Reconstruct the historical decision for this recording only.
+        choice = "defer" if policy.incidental_cost(snapshot, target, "balanced") else "proceed"
     est = options[0]["prediction"]
     return dict(
         choice=choice,
@@ -254,7 +256,7 @@ def legacy(db, directory, until, policy, freeze, data):
             view = journal.view(r, c)
             target = target_unit(view, c["target"])
             if c["route"]:
-                threats = _exposures(view, c["route"])
+                threats = route_exposures(view, c["route"])
             else:
                 threats = (
                     SurvivalPolicy._target_threats(view, target)

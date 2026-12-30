@@ -38,7 +38,7 @@ evidence to reflection and keeps the dashboard history.
 
 * **Planner** chooses a milestone, observed prerequisites, evidence of progress, a fallback, stopping conditions and stance. The schema offers selectors from that character's observation. The runtime resolves their identities against the frozen request, including distinct quests with identical titles. The planner still chooses objectives and explicit targets. Its stance delegates local defense. Search and retreat delegate waypoint selection within their own scopes.
 * **Intention store** records one private intention across steps, deaths and reconnects. A contradicted premise or observed stop calls for reconsideration. Missing evidence calls for investigation. Six unsuccessful pursuit attempts trigger review by default. The planner can set a different bound. A relevant receipt or observed change triggers renewal. Reaffirming the same milestone preserves the measurement history. A verified signal establishes only the chosen predicate. The model can still choose weak evidence for a broadly worded objective.
-* **Standing policy** is a hand-written agent baseline. It runs during admission and inference, checks observed threats along the actual movement path and rechecks while fighting. It dispatches locally through the skill scheduler. Its proximity estimate cannot guarantee aggro or line of sight. A long path alone is permitted. Emergency rules restrict which tactics are eligible. The planner chooses balanced, cautious or avoid-combat behavior. The shipped policy code and thresholds are separate from sandboxed skill revisions.
+* **Standing policy** is a hand-written agent baseline. It runs during admission and inference, records observed threats along the actual movement path and rechecks while fighting. It dispatches locally through the skill scheduler. Its proximity estimate cannot guarantee aggro or line of sight. A long path alone is permitted. Emergency rules restrict which tactics are eligible. The planner chooses balanced, cautious or avoid-combat behavior. The shipped policy code and thresholds are separate from sandboxed skill revisions.
 * **Encounter recorder** records approach, contact, resources, additional attackers, clearance, death, resurrection and subsequent useful work. On restart it reads a bounded history preview. The full archive remains in the character's private SQLite file.
 * **Learner** can recall prior episodes, with advice marked as unverified. It normally waits for comparable failures within ten minutes before spending inference on a change. A failed trial is eligible directly. Same-name revisions can use an outcome such as sustained escape without a target argument. A trial can compare separate enemies with matching observed combat contexts while execution remains bound to the chosen GUID. A missing comparison cannot establish improvement.
 * **Dashboard** shows the current intention, evidence, stance, local choices and recent encounters on the Agent page. Look at the chosen proof before interpreting a progress count. Local dispatch can occur without a new planner call. The audit correlates planner input, completion and consumption by character, run and decision ID.
@@ -91,8 +91,13 @@ opening target GUID keeps unrelated XP and quest kills out of its return.
 Escape still learns from the HP and other conditions at the time of retreat.
 
 Similar examples with the same observed enemy name and relative level take
-priority. Other opponents can provide up to one observation of pooled evidence,
-discounted by level difference and support for the direct comparison. For each
+priority. For other opponents, weight each observation by similarity and
+relative-level difference before bounding the pool. This keeps unrelated
+encounters from using up the weight available to comparable ones. Each
+history source can contribute up to one pooled observation, less as direct
+support grows. For each outcome, pooled evidence fills part of the two
+default observations used for smoothing. Only direct evidence adds to the
+denominator. Wins and losses use the same calculation. For each
 neighbor, compare the observed drop from opening HP to the lowest sampled HP
 with the character's current reserve. A death when starting with fewer HP
 cannot establish that the current reserve suffices. The score uses the larger
@@ -101,8 +106,28 @@ of the estimated death and depletion risks so they don't add up twice.
 At dispatch the policy compares proceeding, deferring and, if injured with
 prior observations of rest, resting. An uncertain tie favors the requested
 action. Choosing rest returns a recommendation to the planner. There is no
-automatic switch. On a voluntary walk, learned negative contact outcomes
-can interrupt an exposed leg. Escape and active defense bypass this check.
+automatic switch.
+
+The local planner compares incidental encounters before choosing a first
+leg. It previews up to eight distinct destinations on the navmesh and reuses
+paths from bearing probes. It checks visible hostiles along each segment,
+excluding the exact intended fight target. The largest predicted loss reduces
+the candidate score. The forecast already accounts for sparse evidence,
+so route scoring applies the full loss. The separate comparison for
+voluntary pulls still favors the requested action on an uncertain tie. If all choices score
+below zero after exposure, reachable exploration moves can compete too.
+Search applies the same cost when comparing viewpoints. Plans without a
+known first destination have no upfront route estimate.
+
+The local plan trace includes `route_exposure` with the incidental GUIDs,
+cost and path source. A `direct_estimate` uses a straight line when a preview
+is missing or stale. The movement callback records exposure for diagnostics.
+It no longer cancels a chosen path based on predicted contact. Actual contact
+and navigation errors can still interrupt movement. After a client
+`no_path` failure, a fresh failed path check from the same position rules
+out repeating that exact action. A timeout leaves it eligible, as does a
+newly walkable route.
+
 The mid-fight choice compares the remaining exchange against retreat using
 live rates and the escape's own estimated HP cost.
 

@@ -9,6 +9,7 @@ from dataclasses import asdict
 
 from wowswarm.runtime.commitment import forecast
 from wowswarm.runtime.prediction import features
+from wowswarm.runtime.route_risk import route_exposures
 
 from . import starter_tactics
 from .starter_tactics import uncertainty
@@ -208,19 +209,33 @@ class PredictivePolicy:
             return False
         return self.preview_approach(snapshot, action, target, stance) != "proceed"
 
-    def exposed(self, snapshot, target, stance):
-        """Incidental exposure has no intended kill. Compare observed contacts
-        only. No learned evidence means no change to the planned route."""
-        if self.mode != "active":
-            return False
-        x = features(snapshot, target=target)
-        est = forecast(self.history.model, snapshot, target, x, fallback=None)
-        proceed = self._option(None, target, x, est, utility(est, stance, reserve=True), "proceed")
-        options = [proceed, dict(name="defer", value=0, uncertainty=0)]
-        starter_tactics.score("exposure", snapshot, options)
-        return starter_tactics.preferred(options) is not proceed
+    def route_exposure(self, snapshot, path, stance="balanced", intended=None):
+        """Opportunity cost of incidental fights, in the same units as other work.
 
-    def routes(self, scope, snapshot, candidates):
+        Contact forecasts already include other attackers. Use the largest loss
+        along the path rather than charging a pack's entire cost for every mob.
+        """
+        cost = 0.0
+        threats = []
+        for unit in route_exposures(snapshot, path):
+            guid = unit["guid"]
+            if guid == intended:
+                continue
+            threats.append(guid)
+            cost = max(cost, self.incidental_cost(snapshot, guid, stance))
+        return dict(cost=cost, threats=threats)
+
+    def incidental_cost(self, snapshot, guid, stance):
+        x = features(snapshot, target=guid)
+        est = forecast(self.history.model, snapshot, guid, x, fallback=None)
+        proceed = self._option(None, guid, x, est, utility(est, stance, reserve=True), "proceed")
+        defer = dict(name="defer", value=0, uncertainty=0)
+        starter_tactics.score("exposure", snapshot, [proceed, defer])
+        # The forecast already accounts for sparse evidence. A second
+        # uncertainty allowance would turn a predicted loss into a free route.
+        return max(0.0, defer["value"] - proceed["value"])
+
+    def routes(self, scope, snapshot, candidates, *, search_features=None):
         # candidates are validated routes in reference order, retaining the
         # reference benefit (terrain coverage or escape) as an input to value.
         options = []
@@ -228,8 +243,12 @@ class PredictivePolicy:
         for point, path, base, coverage in candidates:
             loc = (char["map_id"], *point)
             x = features(snapshot, route=path, coverage=coverage)
+            if search_features:
+                x.update(search_features[point])
             est = self.history.model.predict("action:move_to", x, location=loc, route=path)
             value = base + utility(est)
+            if scope == "search":
+                value -= self.route_exposure(snapshot, path)["cost"]
             options.append(
                 self._option(
                     "action:move_to",

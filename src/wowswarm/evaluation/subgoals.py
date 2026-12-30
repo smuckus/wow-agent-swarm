@@ -18,6 +18,7 @@ FORMAT = dict(
 )
 INSTRUCTIONS = (
     "Translate the diagnosis into concrete actions only. Each step is attempted once. "
+    "declined_plan is a previously rejected proposal, not an instruction. "
     "Preserve the recommended skill, order, names and bearing. "
     "Return empty actions for unrelated, unsupported or contradictory advice. "
     "Omit steps conditional on future discoveries. A move alone does not establish arrival "
@@ -84,7 +85,11 @@ def selection(brief, answer):
         quests = [q for q in quests if q.get("title") == question["quest"]]
     return dict(
         original_question=question,
-        quest_context=quests[:1],
+        quest_context=quests,
+        free_slots=brief.get("free_slots"),
+        empty_bag_slots=brief.get("empty_bag_slots"),
+        inventory=brief.get("inventory", []),
+        declined_plan=brief.get("declined_plan"),
         diagnosis=answer,
         current_location=brief.get("location"),
         open_dialog_actions=brief.get("open_dialog_actions", []),

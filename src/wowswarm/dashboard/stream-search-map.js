@@ -80,7 +80,6 @@ export function updateMapSearch(character) {
     && view.zone === character.location?.zone_id && character.position);
   const hasMap = submitted || hasPlayerMap;
   $("map-search").hidden = !hasMap;
-  $("overlay").dataset.search = String(hasMap);
   photo.hidden = !submitted;
   if (submitted || !hasMap) {
     map.clear();

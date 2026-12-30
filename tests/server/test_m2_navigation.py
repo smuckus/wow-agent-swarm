@@ -279,3 +279,28 @@ def test_leaving_right_after_moving_keeps_the_last_step(world, eventually):
     )
     saved = (rows[0]["x"], rows[0]["y"], rows[0]["z"])
     assert math.dist(saved, end) < 0.5, f"saved at {saved}, walked to {end}"
+
+
+@pytest.mark.parametrize(
+    "point", [(-3041.6, -942.4, 74.92), (-3008, -941.87, 61.63), (-3222.13, -950.4, 61.74)]
+)
+def test_isolated_mesh_pocket_does_not_snap_across_collision(navigator, point):
+    camp = (-2912.7, -257.54, 53.02)
+    assert navigator.height(1, point) == pytest.approx(point[2], abs=0.1)
+    assert navigator.nearest(1, point) is None
+    for start, end in ((point, camp), (camp, point)):
+        assert navigator.path(1, start, end).status == "no_path"
+
+
+def test_mesa_descent_stays_connected(navigator):
+    route = [
+        (-2912.7, -257.54, 53.02),
+        (-2916, 203, 70),
+        (-2793, 82, 33),
+        (-2754, -31, 0),
+        (-2509.9, -458.85, -8.86),
+        (-2365.37, -347.31, -8.87),
+    ]
+    for start, end in itertools.pairwise(route):
+        assert navigator.path(1, start, end).status == "complete"
+        assert navigator.path(1, end, start).status == "complete"

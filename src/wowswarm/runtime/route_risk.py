@@ -28,6 +28,37 @@ def _segment_distance(point: Point, start: Point, end: Point) -> float:
     return math.hypot(x - fraction * dx, y - fraction * dy, z - fraction * dz)
 
 
+def hostiles(snapshot):
+    return [
+        u
+        for u in snapshot.get("nearby", ())
+        if u.get("alive")
+        and u.get("type") == "creature"
+        and u.get("position")
+        and u.get("static_faction_reaction") == "hostile"
+        and not combat_target_blocker(u)
+    ]
+
+
+def route_exposures(snapshot, route):
+    """Conservative proximity estimate from visible units, never a server aggro oracle."""
+    level = snapshot["character"].get("level") or 1
+    segments = list(zip(route[:-1], route[1:], strict=True))
+    exposed = []
+    for unit in hostiles(snapshot):
+        pos = _xyz(unit["position"])
+        # Only count approaches, not departures from an existing hazard.
+        radius = (
+            30 if unit.get("skull") else min(30, max(8, 20 + (unit.get("level") or level) - level))
+        )
+        if any(
+            _segment_distance(pos, *edge) < min(radius, math.dist(pos, route[0]) - 0.1)
+            for edge in segments
+        ):
+            exposed.append(unit)
+    return exposed
+
+
 def _visible_risk(snapshot: Mapping, route: Sequence[Point]) -> dict:
     character = snapshot.get("character") or {}
     own = character.get("guid")

@@ -7,23 +7,35 @@ The estimator knows nothing about the agent's preferences.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from heapq import nlargest
-from itertools import pairwise
+from itertools import chain, pairwise
 
 from .exposure import breath_pressure, ongoing_damage
+from .loadout import GEAR_SCALES, PROFILE_SCALES, SHEET_SCALES
 from .route_risk import _segment_distance, _visible_risk
 from .skill_effects import BOUND, UNBOUND
 from .spatial import named_dot
 
+OPTIONAL_INPUTS = (
+    GEAR_SCALES.keys()
+    | PROFILE_SCALES.keys()
+    | SHEET_SCALES.keys()
+    | {"active_quests", "nearby_road"}
+)
 VERSION = 1
 PRIVATE_LIMIT = 192
 WINDOWS = (5, 30, 120)
 CHANGES = ("death", "work", "xp", "loot", "health_change", "power_change", "durability_loss")
 # One bandwidth per input in natural units. Keep both current and relative HP.
 SCALES = dict(
+    **GEAR_SCALES,
+    **PROFILE_SCALES,
+    **SHEET_SCALES,
     environmental_hit=0.06,
     breath_pressure=0.4,
     health=180,
@@ -31,6 +43,14 @@ SCALES = dict(
     max_health=300,
     power_fraction=0.6,
     level=6,
+    active_quests=4,
+    nearby_road=1,
+    quest_level=5,
+    quest_delta=2,
+    max_level_money_reward=100,
+    log_effort=1.5,
+    remaining_units=4,
+    ready=0.5,
     broken=1,
     equipment=8,
     abilities=10,
@@ -54,15 +74,33 @@ SCALES = dict(
     target_visible=1,
     target_pack=2,
     route_yards=80,
+    bearing_north=0.8,
+    bearing_west=0.8,
+    novel_yards=10,
+    bag_full=0.5,
+    off_hand_occupied=0.5,
     pull_pressure=0.45,
     exit_pressure=0.55,
     attacker_distance_gain=26,
     detour_fraction=0.5,
     climb=25,
     coverage=1,
+    search_advance=80,
+    known_contact=1,
+    road_view=1,
+    covered_view=1,
+    prior_scans=1,
     copper=30,
     free_slots=4,
     price_gap=8,
+    sale_copper=30,
+    sale_count=5,
+    sale_remaining=5,
+    sale_usable=1,
+    sale_wearable=1,
+    sale_objective=1,
+    sale_reagent=1,
+    clears_stack=1,
     elapsed=12,
     active_effect=0.5,
     repeated=0.8,
@@ -83,6 +121,12 @@ OUTCOMES = frozenset(
         "power",
         "health_delta",
         "hp_spent",
+        "swing_share",
+        "physical_share",
+        "damage_seconds",
+        "kill_seconds",
+        "mana_seconds_left",
+        "health_seconds_left",
         "withdrew",
         "power_delta",
         "displacement",
@@ -92,11 +136,14 @@ OUTCOMES = frozenset(
         "level",
         "discovery",
         "money",
+        "sale_proceeds",
         "found",
         "arrived",
         "recovery",
         "work",
+        "capacity_denied",
         "space_delta",
+        *(f"slots_used_{n}s" for n in WINDOWS),
         "durability_gain",
         "censored",
         *CHANGES,
@@ -244,6 +291,12 @@ class Feature:
         return None
 
 
+def binding_key(args):
+    """Private equality key for a concrete invocation, never a numerical distance."""
+    raw = json.dumps(args, sort_keys=True, separators=(",", ":"))
+    return hashlib.blake2s(raw.encode(), digest_size=12).hexdigest()
+
+
 @dataclass(frozen=True)
 class Example:
     action: str
@@ -254,6 +307,7 @@ class Example:
     contact_point: tuple = ()
     opponent: str = ""
     category: str = ""
+    binding: str = ""
 
     @classmethod
     def from_record(cls, data):
@@ -273,10 +327,14 @@ class Estimate:
     mean: dict
     support: dict
     deviation: dict
+    pooled_support: dict = field(default_factory=dict)
 
     def adjusted(self, label, default=0.0):
         weight = self.support.get(label, 0)
-        return (weight * self.mean.get(label, 0) + 2 * default) / (weight + 2)
+        # Other opponents supply part of the prior, already included in
+        # the weighted sum. Only direct evidence increases its denominator.
+        prior = 2 - self.pooled_support.get(label, 0)
+        return (weight * self.mean.get(label, 0) + prior * default) / (weight + prior)
 
 
 def censored(action, labels):
@@ -304,12 +362,19 @@ class OutcomeModel:
                 raise ValueError("Foundation must be anonymous")
             self.frozen[sample.action].append(sample)
         self.private = defaultdict(lambda: deque(maxlen=PRIVATE_LIMIT))
+        self.quest_seconds = {}
         self.extensions = tuple(extensions)
         if len(self.extensions) > 4:
             raise ValueError("At most four additional features")
 
     def learn(self, sample):
         if sample.outcomes and not censored(sample.action, sample.outcomes):
+            # Older sale histories counted the receipt itself as work at
+            # every horizon. That credit cannot be separated after compaction.
+            y = sample.outcomes
+            if sample.action == "skill:sell" and y.get("money", 0) > 0 and "sale_proceeds" not in y:
+                for key in ("work", *(f"work_{n}s" for n in WINDOWS)):
+                    y.pop(key, None)
             self.private[sample.action].append(sample)
 
     def predict(
@@ -323,20 +388,36 @@ class OutcomeModel:
         trial=None,
         opponent="",
         category="",
+        project=None,
+        binding="",
+        pending=(),
     ):
         interactions = (*self.extensions, trial) if trial else self.extensions
 
         def similarity(example):
             other = example.inputs
+            # IDs are categories, not ordered quantities. A different swap is
+            # not a trial of this one. Legacy records lack these dimensions.
+            if action == "skill:equip" and any(
+                inputs.get(k) != other.get(k) for k in ("equip_entry", "equip_slot")
+            ):
+                return 0
             cost = sum(
                 min(4.0, ((value - other[k]) / SCALES[k]) ** 2) if k in other else 0.25
                 for k, value in inputs.items()
+                # Old openings lack some gear and observation fields. Absence
+                # is unknown, so omit unavailable dimensions.
+                if k in SCALES and (k in other or k not in OPTIONAL_INPUTS)
             )
-            cost += 0.25 * len(other.keys() - inputs.keys())
+            cost += 0.25 * len(other.keys() - inputs.keys() - OPTIONAL_INPUTS)
             for ext in interactions:
                 a, b = ext.apply(inputs), ext.apply(other)
                 if a is not None and b is not None:
                     cost += min(4, (a - b) ** 2)
+            # Item IDs are categorical. Let other stock inform a new item
+            # without counting adjacent entry numbers as similar goods.
+            if "sale_entry" in inputs and "sale_entry" in other:
+                cost += inputs["sale_entry"] != other["sale_entry"]
             weight = math.exp(-0.32 * cost)
             if revision and example.revision and revision != example.revision:
                 weight *= 0.55
@@ -362,6 +443,11 @@ class OutcomeModel:
                     weight += 5 * math.exp(-((gap / 16) ** 2) - 0.15 * cost)
             return weight
 
+        level = inputs.get("target_delta")
+
+        def direct_match(ex):
+            return ex.opponent == opponent and ex.inputs.get("target_delta") == level
+
         def neighbors(rows, limit, strength):
             if category:
                 # Categorical outcomes have no distance ordering. Use all exact
@@ -371,33 +457,42 @@ class OutcomeModel:
                 (similarity(ex) * strength, i, ex) for i, ex in enumerate(rows) if not ex.category
             )
             if not opponent:
-                return nlargest(limit, ranked)
-            # Pool observations across opponents, without letting repeats on
-            # a different type/level drown out direct evidence. Give that
-            # pool at most one neighbor's weight before level-distance decay.
+                if not binding:
+                    return nlargest(limit, ranked)
+                # An older sample with missing arguments is transfer evidence,
+                # never a direct trial of this exact invocation. Let direct
+                # evidence displace the pooled prior as observations accumulate.
+                direct, prior = [], []
+                for row in ranked:
+                    (direct if row[2].binding == binding else prior).append(row)
+                mass = sum(w for w, _, _ in direct)
+                if not mass:
+                    return nlargest(limit, prior)
+                scale = 1 / ((1 + mass) * max(1, sum(w for w, _, _ in prior)))
+                direct.extend((w * scale, i, ex) for w, i, ex in prior)
+                return nlargest(limit, direct)
+            # Apply level distance before bounding the pool. Otherwise
+            # unrelated fights consume the budget for useful neighbors.
             direct, prior = [], []
-            level = inputs.get("target_delta")
             for w, i, ex in ranked:
-                other = ex.inputs.get("target_delta")
-                if ex.opponent == opponent and level == other:
+                if direct_match(ex):
                     direct.append((w, i, ex))
                 else:
-                    prior.append((w, i, ex))
+                    other = ex.inputs.get("target_delta")
+                    gap = abs(level - other) if level is not None and other is not None else 0
+                    prior.append((w * math.exp(-gap), i, ex))
             scale = 1 / ((1 + sum(w for w, _, _ in direct)) * max(1, sum(w for w, _, _ in prior)))
-            for w, i, ex in prior:
-                other = ex.inputs.get("target_delta")
-                gap = abs(level - other) if level is not None and other is not None else 0
-                direct.append((w * scale * math.exp(-gap), i, ex))
+            direct.extend((w * scale, i, ex) for w, i, ex in prior)
             return nlargest(limit, direct)
 
-        totals, first, second = (defaultdict(float) for _ in range(3))
+        totals, first, second, pooled = (defaultdict(float) for _ in range(4))
         for w, _, ex in [
-            *neighbors(self.private.get(action, ()), 24, 1),
+            *neighbors(chain(self.private.get(action, ()), pending), 24, 1),
             *neighbors(self.frozen.get(action, ()), 8, 0.25),
         ]:
             if w < 0.001:
                 continue
-            labels = ex.outcomes
+            labels = project(ex, inputs) if project else ex.outcomes
             # Empirical tail probability, with the same weights and prior as
             # other outcomes. Threshold each observation, not the mean loss.
             if inputs.get("health") and "health_delta" in labels:
@@ -405,7 +500,10 @@ class OutcomeModel:
                 if spent >= inputs["health"] or not labels.get("death"):
                     # A fatal loss is only a lower bound on the HP needed.
                     labels = dict(labels, depleted=int(spent >= inputs["health"]))
+            transferred = opponent and not direct_match(ex)
             for label, y in labels.items():
+                if transferred:
+                    pooled[label] += w
                 totals[label] += w
                 first[label] += w * y
                 second[label] += w * y * y
@@ -414,6 +512,7 @@ class OutcomeModel:
             means,
             dict(totals),
             {k: math.sqrt(max(0, second[k] / w - means[k] ** 2)) for k, w in totals.items()},
+            dict(pooled),
         )
 
 

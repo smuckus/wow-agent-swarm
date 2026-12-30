@@ -124,6 +124,7 @@ services:
       # Optional item icons from `scripts/server item-icons`; empty until then.
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/dashboard/item-icons:/data/item-icons:ro
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/dashboard/dreams:/data/dreams:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/dashboard/inference:/data/inference:ro
     restart: unless-stopped
     init: true
     read_only: true

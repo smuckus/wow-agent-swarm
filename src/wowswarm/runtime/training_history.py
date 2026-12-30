@@ -1,9 +1,10 @@
 """Bounded private training examples, independent of the verbose replay window."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
-from .prediction import PRIVATE_LIMIT, VERSION, Example
+from .consequences import equip_context
+from .prediction import PRIVATE_LIMIT, VERSION, Example, binding_key
 
 REPLAY_ROWS = 1024
 SWEEP_INTERVAL = 256
@@ -36,8 +37,22 @@ class TrainingHistory:
         else:
             if version != (VERSION,):
                 raise ValueError("Unsupported training history version")
-            for (payload,) in db.execute("SELECT sample FROM training ORDER BY seq"):
-                model.learn(Example.from_record(json.loads(payload)))
+            for payload, args in db.execute("""
+                SELECT t.sample, r.args FROM training t
+                LEFT JOIN transition_records r ON t.action LIKE 'skill:%'
+                    AND r.id=t.source AND t.action=r.action
+                ORDER BY t.seq
+            """):
+                sample = Example.from_record(json.loads(payload))
+                if args and not sample.binding:
+                    sample = replace(sample, binding=binding_key(json.loads(args)))
+                if args and sample.action == "skill:equip" and "equip_entry" not in sample.inputs:
+                    # Recover identity only from the original dispatch, never
+                    # from whichever item the agent happens to be holding now.
+                    sample.inputs.update(equip_context(json.loads(args)))
+                    if "free_slots" in sample.inputs:
+                        sample.inputs["bag_full"] = int(sample.inputs["free_slots"] == 0)
+                model.learn(sample)
 
     def remember(self, sample, source=None):
         self.db.execute(

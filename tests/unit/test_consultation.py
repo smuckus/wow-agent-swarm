@@ -270,3 +270,66 @@ def test_missing_evidence_gets_one_correction_within_the_turn_limit(case):
     assert len(result["corrections"]) == 1
     assert len(result["reads"]) == 1
     assert result["turn"] == 3
+
+
+def test_replay_preserves_declined_action_and_space_when_other_issues_rank_higher():
+    from wowswarm.evaluation.subgoals import selection
+
+    quests = [dict(id=i, title=f"Quest {i}", remaining=[]) for i in range(4)]
+    recent = [dict(quest=i, target="") for i in range(3)]
+    brief = dict(
+        episode="a",
+        since=1,
+        recent=recent,
+        attempts={},
+        goal="Play",
+        questions=[dict(quest="Quest 3")],
+    )
+    declined = dict(skill="explore_for", args=dict(target="Bell"), score=-0.0099)
+    progress = dict(
+        t=2,
+        level=2,
+        quests=quests,
+        declined_plan=declined,
+        inventory_forecast=dict(free_slots=0, visits=[]),
+    )
+    case = Evidence.live(
+        dict(name="Mira", guid="0xA"),
+        brief,
+        progress,
+        {},
+        [dict(t=2, kind="quest_info", quest_id=3, details="x" * 3000 + "clue")],
+        [dict(t=2, kind="local_plan", options=[])],
+    )
+    assert case.brief["last_ranked_options"] == []
+    assert case.brief["inventory_forecast"]["visits"] == []
+    for data in (case.brief, selection(case.brief, "Read the quest")):
+        assert data["declined_plan"] == declined
+        assert data["free_slots"] == 0
+        assert data["quest_context"][0]["details"].endswith("clue")
+
+
+def test_ranked_manual_preserves_full_entries_citations_and_paging(case):
+    from wowswarm.reference import load_manual
+
+    manual = load_manual()
+    query = "vendor sell inventory full"
+    args = {"query": query}
+    ids = []
+    while args:
+        page = case.read("read_manual", args)
+        for row in page["rows"]:
+            if "data" in row:
+                entry = row["data"]
+                assert entry["body"] == manual.get(entry["id"])["entry"]["body"]
+            if not row.get("char_offset"):
+                ids.append(row["id"])
+        args = page["next"]
+    assert ids == ["m:" + hit["id"] for hit in manual.search(query, limit=20)["matches"]]
+    assert ids[0] == "m:vendors_repair"
+    assert (
+        case.read("read_manual", {"query": "turn in quest"})["rows"][0]["id"] == "m:quests_dialogs"
+    )
+    assert case.read("read_manual", {"query": "Brill"})["matches"] == 0
+    assert case.read("read_manual", {})["matches"] == len(manual.entry_ids)
+    assert not case.read("read_events", {"query": query})["matches"]

@@ -60,6 +60,13 @@ STAT_NAMES = {
 }
 
 
+ARMOR_TIERS = ("cloth", "leather", "mail", "plate")
+
+
+def armor_class(skills):
+    return next((t for t in reversed(ARMOR_TIERS) if ARMOR_PROFICIENCIES[t] in skills), None)
+
+
 def _requirements(item, character, skills, spells):
     requirement = item.get("requirements")
     if not requirement:
@@ -88,7 +95,7 @@ def _requirements(item, character, skills, spells):
     return blockers, unknown
 
 
-def _stats(item):
+def item_stats(item):
     stats = {
         STAT_NAMES.get(key, f"stat_{key}"): value for key, value in item.get("stat_bonuses", ())
     }
@@ -107,7 +114,7 @@ def _stats(item):
 
 def item_stat_changes(previous, current):
     """Compare the visible tooltip stats of two items in one slot."""
-    old_stats, new_stats = _stats(previous or {}), _stats(current)
+    old_stats, new_stats = item_stats(previous or {}), item_stats(current)
     return {
         stat: round(new_stats.get(stat, 0) - old_stats.get(stat, 0), 2)
         for stat in sorted(new_stats.keys() | old_stats.keys())
@@ -142,13 +149,20 @@ def equipment_options(inventory, equipment, storage, character, skills, spells):
             blockers.append(f"{subtype.title()} proficiency is not learned.")
         if slots == ("off_hand",) and by_slot.get("main_hand", {}).get("inventory_type") == 17:
             blockers.append("A two-handed weapon occupies both hands.")
+        if (
+            item.get("inventory_type") == 17
+            and by_slot.get("main_hand")
+            and by_slot.get("off_hand")
+            and storage.get("free_slots") == 0
+        ):
+            blockers.append("No bag space to stow both equipped items after the swap.")
         bag = slots == ("bag",)
         if bag and not storage.get("empty_bag_slots"):
             blockers.append("No empty bag slot.")
         if bag and item.get("category") != "Bag":
             unknown.append("Container compatibility needs verification.")
         current = [by_slot.get(slot) for slot in slots]
-        new_stats = _stats(item)
+        new_stats = item_stats(item)
         row = {
             "name": item["name"],
             "entry": item["entry"],
@@ -217,16 +231,13 @@ def home_travel_option(inventory, character, home, location, cooldown):
     return result
 
 
-def consumable_options(inventory, character, skills, spells, catalog, cooldown):
-    result = []
+def item_activations(inventory, character, skills, spells, catalog, cooldown):
+    """The default client activation is the first on-use effect, even after an equip proc."""
     for item in inventory:
-        if item.get("category") != "Consumable" or not item.get("name"):
+        effect = next((e for e in item.get("item_spells", ()) if e[1] == 0), None)
+        if not effect:
             continue
-        # Use dispatches slot zero. Other item spells remain visible in inventory.
-        effects = item.get("item_spells", ())
-        if not effects or effects[0][1] != 0:
-            continue
-        spell, _, _, _, category, _ = effects[0]
+        spell, _, _, _, category, _ = effect
         info = catalog.get(spell)
         if info is None:
             continue
@@ -235,13 +246,22 @@ def consumable_options(inventory, character, skills, spells, catalog, cooldown):
             blockers.append("Cannot be used in combat.")
         if character.get("alive") is False:
             blockers.append("Character is dead.")
+        yield item, info, blockers, unknown, cooldown(spell, category=category)["remaining_ms"]
+
+
+def consumable_options(inventory, character, skills, spells, catalog, cooldown):
+    result = []
+    items = (i for i in inventory if i.get("category") == "Consumable" and i.get("name"))
+    for item, info, blockers, unknown, remaining in item_activations(
+        items, character, skills, spells, catalog, cooldown
+    ):
         row = {
             "name": item["name"],
             "entry": item["entry"],
             "carried": item["count"],
             "effect": info.name,
             "usable_in_combat": not info.out_of_combat_only,
-            "cooldown_ms": cooldown(spell, category=category)["remaining_ms"],
+            "cooldown_ms": remaining,
             **({"base_heal": list(info.base_heal)} if info.base_heal else {}),
             **({"blockers": blockers} if blockers else {}),
             **({"unverified": unknown} if unknown else {}),

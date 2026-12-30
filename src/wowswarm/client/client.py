@@ -612,6 +612,10 @@ class HeadlessClient(
                 obj = self.objects.create(
                     update.guid3, update.object_type, update.movement2, update.mask2
                 )
+                if obj.guid == self.guid:
+                    # Self skips _learn_spawn. Login already identified this GUID,
+                    # even when no subsequent name query is sent after reconnect.
+                    obj.name = self._player_names.get(obj.guid)
                 if obj.guid == self.guid and self._carried_self_fields is not None:
                     obj.fields = {**self._carried_self_fields, **obj.fields}
                     self._carried_self_fields = None

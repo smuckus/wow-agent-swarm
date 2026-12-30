@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract inventory item icons from the user's own 1.12.1 MPQs.
+"""Extract inventory and combat ability icons from the user's own 1.12.1 MPQs.
 
     scripts/server item-icons
     # or: uv run --with mpyq --with pillow python scripts/extract-item-icons.py DATA_DIR OUT_DIR
@@ -10,8 +10,8 @@ outside the repository (REQUIREMENTS.md R24): this art is client data.
 
 ItemDisplayInfo.dbc maps each item display ID to one 64x64 BLP icon. Only the
 stock 1.12.1 archives are read; custom patch-N.MPQ files are ignored. Archives
-are opened read-only. The output is one WebP per unique icon plus manifest.json,
-which maps display IDs to those filtered files.
+are opened read-only. The output is one WebP per unique icon plus manifest.json
+for item display IDs and abilities.json for unambiguous ranked spell names.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ ARCHIVES = ("patch.MPQ", "interface.MPQ", "dbc.MPQ")
 ICON_PREFIX = "Interface\\Icons\\"
 DBC_PATH = "DBFilesClient\\ItemDisplayInfo.dbc"
 DBC_COLUMNS = 23
-DBC_RECORD_SIZE = 92
 MAX_DIMENSION = 256
 
 RGB565 = [
@@ -64,13 +63,13 @@ class Archives:
         return None
 
 
-def display_icons(data: bytes) -> list[tuple[int, str]]:
+def dbc_rows(data: bytes, table: str, fields: int):
     magic, count, columns, record_size, string_size = struct.unpack_from("<4s4I", data)
-    if magic != b"WDBC" or columns != DBC_COLUMNS or record_size != DBC_RECORD_SIZE:
-        raise SystemExit("unexpected ItemDisplayInfo.dbc layout; supports 1.12.1 (build 5875)")
+    if magic != b"WDBC" or columns != fields or record_size != fields * 4:
+        raise SystemExit(f"unexpected {table} layout, expected 1.12.1 (build 5875)")
     start = 20 + count * record_size
     if start + string_size != len(data):
-        raise SystemExit("truncated ItemDisplayInfo.dbc")
+        raise SystemExit(f"truncated {table}")
     cache: dict[int, str] = {}
 
     def text(offset: int) -> str:
@@ -83,15 +82,43 @@ def display_icons(data: bytes) -> list[tuple[int, str]]:
             cache[offset] = data[start + offset : end].decode("utf-8", errors="replace")
         return cache[offset]
 
+    for row in struct.iter_unpack(f"<{fields}I", memoryview(data)[20:start]):
+        yield row, text
+
+
+def display_icons(data: bytes) -> list[tuple[int, str]]:
     rows = []
-    for index in range(count):
-        row = struct.unpack_from("<" + "I" * DBC_COLUMNS, data, 20 + index * record_size)
+    for row, text in dbc_rows(data, "ItemDisplayInfo.dbc", DBC_COLUMNS):
         icon = text(row[5]) or text(row[6])
         if icon.lower().endswith((".tga", ".blp")):
             icon = icon[:-4]
         if row[0] and icon:
             rows.append((row[0], icon))
     return rows
+
+
+def ability_icons(spells: bytes, icons: bytes, skills: bytes) -> dict[str, str]:
+    """Match AbilityPolicy's exact display labels, including rank, from build 5875."""
+    # Triggered effects and training records can share a player's exact spell label.
+    learnable = {row[2] for row, _ in dbc_rows(skills, "SkillLineAbility.dbc", 15)}
+    paths = {row[0]: text(row[1]) for row, text in dbc_rows(icons, "SpellIcon.dbc", 2)}
+    choices: dict[str, set[str]] = {}
+    for row, text in dbc_rows(spells, "Spell.dbc", 173):
+        if row[0] not in learnable:
+            continue
+        name = text(row[120])
+        if not name:
+            continue
+        label = f"{name} {text(row[129])}".strip()
+        path = paths.get(row[117], "")
+        icon = path.split("\\")[-1] if path.lower().startswith(ICON_PREFIX.lower()) else ""
+        choices.setdefault(label, set()).add(icon.lower().removesuffix(".blp"))
+    # The client supplies a sword for basic attacks. Spell 6603 itself has a placeholder.
+    result = {"autoattack": "INV_Sword_04"}
+    for label, candidates in choices.items():
+        if len(candidates) == 1 and (icon := next(iter(candidates))) not in ("", "temp"):
+            result[label] = icon
+    return result
 
 
 def _color_palette(
@@ -256,10 +283,11 @@ def main(data_dir: Path, out_dir: Path) -> None:
         raise SystemExit("ItemDisplayInfo.dbc missing from the stock archives")
     out_dir.mkdir(parents=True, exist_ok=True)
     icon_files: dict[str, str | None] = {}
-    manifest: dict[str, str] = {}
     written = 0
     invalid = 0
-    for display_id, icon in display_icons(display_dbc):
+
+    def extract(icon: str) -> str | None:
+        nonlocal written, invalid
         if icon not in icon_files:
             data = archives.read(f"{ICON_PREFIX}{icon}.blp")
             if data is None:
@@ -278,18 +306,23 @@ def main(data_dir: Path, out_dir: Path) -> None:
                     write_atomic(out_dir / filename, payload)
                     icon_files[icon] = filename
                     written += 1
-        filename = icon_files[icon]
-        if filename:
-            manifest[str(display_id)] = filename
-    write_atomic(
-        out_dir / "manifest.json",
-        json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode(),
-    )
+        return icon_files[icon]
+
+    def manifest(name, entries):
+        files = {str(key): file for key, icon in entries if (file := extract(icon))}
+        write_atomic(
+            out_dir / name, json.dumps(files, separators=(",", ":"), sort_keys=True).encode()
+        )
+        print(f"{name}: {len(files)} entries")
+
+    manifest("manifest.json", display_icons(display_dbc))
+    spells = archives.read(r"DBFilesClient\Spell.dbc")
+    icons = archives.read(r"DBFilesClient\SpellIcon.dbc")
+    skills = archives.read(r"DBFilesClient\SkillLineAbility.dbc")
+    if spells and icons and skills:
+        manifest("abilities.json", ability_icons(spells, icons, skills).items())
     missing = sum(value is None for value in icon_files.values())
-    print(
-        f"Wrote {written} item icons for {len(manifest)} display IDs to {out_dir} "
-        f"({missing} missing, {invalid} unsupported)"
-    )
+    print(f"Wrote {written} icons to {out_dir} ({missing} missing, {invalid} unsupported)")
 
 
 if __name__ == "__main__":

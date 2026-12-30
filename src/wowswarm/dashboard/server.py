@@ -17,9 +17,10 @@ import os
 import time
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from zipfile import BadZipFile
 
+from wowswarm.dashboard import shared_model
 from wowswarm.dashboard.areas import AreaLookup
 from wowswarm.dashboard.consultation_overlay import ConsultationOverlay
 from wowswarm.dashboard.control import control_summary
@@ -859,6 +860,18 @@ class Store:
                     record["arguments"] = old["arguments"]
                 if key == "plan" and record.get("outcome_unknown") and not latest["active_skills"]:
                     latest["active_skills"] = previous.get("active_skills", [])
+        # Keep one validated answer with this character, even between camera
+        # visits. Its live timer and the next pending question are independent.
+        exchange = latest["correspondence"]
+        last = previous.get("last_conversation", {})
+        if (
+            exchange.get("question")
+            and exchange.get("answer")
+            and exchange.get("received", 0) >= last.get("received", 0)
+        ):
+            last = exchange
+        if last:
+            latest["last_conversation"] = last
         self.agent_lifecycle[guid] = latest
 
     def put_search_preview(self, guid: str, value: object) -> None:
@@ -1018,8 +1031,10 @@ class Dashboard:
             icon_dir = str(Path(data_dir) / "item-icons")
         self.icon_dir = Path(icon_dir) if icon_dir else None
         self.icon_manifest = self._load_icon_manifest()
+        self.ability_icons = self._load_icon_manifest(abilities=True)
         self.vision = VisionOverlay()
         self.consultations = ConsultationOverlay()
+        self.activity_path = Path(data_dir) / "inference/current.json" if data_dir else None
         self.active = 0
         root = Path(__file__).parent
         self.assets = {
@@ -1180,6 +1195,12 @@ class Dashboard:
                 return 200, "text/plain", b"ok"
             if path == "/api/vision-player":
                 return 200, "application/json", json.dumps(self.vision.read()).encode()
+            if path == "/api/shared-model":
+                return (
+                    200,
+                    "application/json",
+                    json.dumps(shared_model.current(self.activity_path)).encode(),
+                )
             if path == "/api/consultation":
                 return 200, "application/json", json.dumps(self.consultations.read()).encode()
             if path == "/api/viewer":
@@ -1237,6 +1258,11 @@ class Dashboard:
                     if area == 0 and self.zone_art(f"{frame.map}-0.jpg") is not None
                 ]
                 return 200, "application/json", json.dumps(continents).encode()
+            if path.startswith("/api/ability-icons/"):
+                label = unquote(path.removeprefix("/api/ability-icons/"))
+                if icon := self._read_icon(self.ability_icons.get(label)):
+                    mime, body = icon
+                    return 200, mime, body, "private, max-age=86400"
             if path.startswith("/api/item-icons/"):
                 raw = path.removeprefix("/api/item-icons/")
                 if raw.isascii() and raw.isdigit() and len(raw) <= 10:
@@ -1554,11 +1580,12 @@ class Dashboard:
             return None
         return data if len(data) <= MAX_ART and data.startswith(b"\xff\xd8") else None
 
-    def _load_icon_manifest(self) -> dict[str, str]:
+    def _load_icon_manifest(self, *, abilities=False) -> dict[str, str]:
         if self.icon_dir is None:
             return {}
         try:
-            with (self.icon_dir / "manifest.json").open("rb") as file:
+            manifest = "abilities.json" if abilities else "manifest.json"
+            with (self.icon_dir / manifest).open("rb") as file:
                 raw = file.read(MAX_ICON_MANIFEST + 1)
         except OSError:
             return {}
@@ -1572,19 +1599,19 @@ class Dashboard:
             return {}
         icons = {}
         for key, name in data.items():
-            if (
-                isinstance(key, str)
-                and key.isascii()
-                and key.isdigit()
-                and len(key) <= 10
-                and 0 <= int(key) < 2**32
-                and _valid_icon_filename(name)
-            ):
+            if not _valid_icon_filename(name):
+                continue
+            if abilities:
+                if 0 < len(key) <= 96:
+                    icons[key] = name
+            elif key.isascii() and key.isdigit() and len(key) <= 10 and int(key) < 2**32:
                 icons[str(int(key))] = name
         return icons
 
     def item_icon(self, display_id: str) -> tuple[str, bytes] | None:
-        name = self.icon_manifest.get(display_id)
+        return self._read_icon(self.icon_manifest.get(display_id))
+
+    def _read_icon(self, name: str | None) -> tuple[str, bytes] | None:
         if self.icon_dir is None or name is None:
             return None
         try:

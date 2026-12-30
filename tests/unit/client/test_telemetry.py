@@ -407,3 +407,31 @@ def test_telemetry_settings_can_be_disabled_or_redirected():
         ServerSettings.from_env({"WOWSWARM_DASHBOARD_URL": "http://dashboard:8091"}).dashboard_url
         == "http://dashboard:8091"
     )
+
+
+def test_ready_requires_independent_counters_and_carried_items():
+    from wowswarm.client.quests import ready_for_turn_in
+
+    item = dict(required_item_id=18, required_item_count=2)
+    status = dict(counts=[0, 0, 0, 0])
+    info = dict(objectives=[dict(item, kill_count=1)])
+    state = dict(quests={7: info}, quest_log={7: status}, inventory=[dict(entry=18, count=2)])
+    assert not ready_for_turn_in(state, 7)
+    status["counts"][0] = 1
+    assert ready_for_turn_in(state, 7)
+    state["inventory"].clear()
+    status["counts"][0] = 3
+    assert not ready_for_turn_in(state, 7)
+    state["inventory"] = [dict(entry=18, count=1)] * 2
+    info["objectives"] = [item, dict(gameobject_count=1)]
+    assert not ready_for_turn_in(state, 7)
+    status["counts"][1] = 1
+    assert ready_for_turn_in(state, 7)
+    info["source_item_id"] = 18
+    assert not ready_for_turn_in(state, 7)
+    info["objectives"] = [{}]
+    assert not ready_for_turn_in(state, 7)
+    status["complete"] = True
+    assert ready_for_turn_in(state, 7)
+    status["failed"] = True
+    assert not ready_for_turn_in(state, 7)

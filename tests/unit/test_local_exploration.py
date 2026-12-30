@@ -49,9 +49,10 @@ def test_scans_require_visibility_are_soft_and_survive_restart(tmp_path):
     state = restored.state((0, 5, "wolf"), WEST[:2])
     assert state.misses == {cell(visible): 1}
     assert state.steps == 1 and tuple(state.origin) == HERE[:2]
-    assert 0 < state.weight(visible, None) < state.weight(behind_wall, None)
+    assert cell(behind_wall) not in state.misses
+    assert restored.state((0, 7, "wolf", "attackable"), HERE[:2]).misses == state.misses
     assert cell((0, 30, 20)) not in state.misses
-    for key in ((1, 5, "wolf"), (0, 7, "wolf"), (0, 5, "bear")):
+    for key in ((1, 5, "wolf"), (0, 5, "bear")):
         assert not restored.state(key, HERE[:2]).misses
 
 
@@ -245,7 +246,8 @@ def test_remote_travel_validates_road_and_respects_exposure():
 
     assert choose() == WEST
 
-    def choose_route(scope, state, candidates):
+    def choose_route(scope, state, candidates, *, search_features):
+        assert search_features[WEST]["road_view"] == 1
         assert scope == "search"
         assert {p for p, *_ in candidates} == {WEST, side}
         return side
@@ -298,7 +300,7 @@ def test_settlement_uses_own_services_and_is_available_before_gear_breaks(tmp_pa
     assert not TownSurvey(Exploration(player, file), sightings).available(view)
 
 
-def test_survey_prefers_unseen_covered_floor_and_checks_walkability():
+def test_survey_does_not_force_covered_floor_and_checks_walkability():
     player = terrain()
     engine = Exploration(player)
     outside = (60, 0, 0)
@@ -306,14 +308,14 @@ def test_survey_prefers_unseen_covered_floor_and_checks_walkability():
     engine._town_ground = AsyncMock(return_value=([outside, inside], {inside}))
     engine.visible = AsyncMock(side_effect=lambda eye, points: [eye] if eye in points else [])
     assert (
-        asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, town=HERE))[0] == inside
-    )
-    player.walkable_route = AsyncMock(
-        side_effect=lambda p, **kw: None if p == inside else [HERE, p]
-    )
-    assert (
         asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, town=HERE))[0]
         == outside
+    )
+    player.walkable_route = AsyncMock(
+        side_effect=lambda p, **kw: None if p == outside else [HERE, p]
+    )
+    assert (
+        asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, town=HERE))[0] == inside
     )
 
 
@@ -481,3 +483,52 @@ def test_corpse_search_stops_only_on_dead_contact_and_keeps_its_own_coverage():
     assert asyncio.run(search.search(ctx)).status == "done"
     assert len(search.exploration.states) == 2
     search.exploration.propose.assert_awaited_once()
+
+
+def test_world_sighting_seeds_later_search_and_survives_empty_view(tmp_path):
+    player = terrain()
+    engine = Exploration(player, tmp_path / "exploration.json")
+    engine.sightings = {"scout": dict(map_id=0, position=dict(x=0, y=60, z=0))}
+    engine._ground = AsyncMock(return_value=[EAST, (0, 60, 0)])
+    state = engine.state((0, 7, "scout", "attackable"), HERE[:2])
+    asyncio.run(engine.propose(snapshot(), state, None))
+    assert state.sighting == (0, 60, 0)
+    engine.save()
+    restored = Exploration(player, engine.path)
+    restored.sightings = engine.sightings
+    assert restored.state((0, 8, "scout"), HERE[:2]).sighting == state.sighting
+    assert restored.state((1, 7, "scout"), HERE[:2]).sighting is None
+
+
+def test_search_interruption_records_traveled_ground_only():
+    player = terrain()
+    search = SearchMap(player, local_exploration=True)
+    data = snapshot()
+    player.snapshot.return_value = data
+    state = SearchState(HERE[:2])
+
+    async def move(*args, **kwargs):
+        check, _ = _route_guard.get()
+        assert check([]) is None
+        data["character"]["in_combat"] = True
+        assert check([])
+        return {"result": "interrupted"}
+
+    ctx = SimpleNamespace(snapshot=player.snapshot, action=move)
+    result = asyncio.run(search._local_leg(ctx, (0, None, "scout"), WEST, state, [HERE, WEST]))
+    assert result.status == "needs_replan"
+    assert cell(HERE) in state.misses
+    assert cell(WEST) not in state.misses and not state.recent
+
+
+def test_rechecking_empty_terrain_is_not_progress():
+    player = terrain()
+    search = SearchMap(player, local_exploration=True)
+    player.snapshot.return_value = snapshot()
+    state = SearchState(HERE[:2])
+    state.eliminate([HERE])
+    ctx = SimpleNamespace(
+        snapshot=player.snapshot, action=AsyncMock(return_value={"result": "arrived"})
+    )
+    result = asyncio.run(search._local_leg(ctx, (0, None, "scout"), HERE, state, [HERE]))
+    assert result.status == "needs_replan"

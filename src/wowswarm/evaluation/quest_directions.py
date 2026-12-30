@@ -3,10 +3,11 @@
 import math
 import re
 
+from wowswarm.client.quests import ready_for_turn_in
 from wowswarm.runtime.exploration import xyz
 from wowswarm.runtime.spatial import Region, in_area
+from wowswarm.runtime.survey import ROLES
 
-from . import social_actions
 from .local_adventuring import remaining
 from .quest_skills import HEADINGS
 
@@ -14,29 +15,6 @@ CHAT = {
     "type": "object",
     "properties": {"message": {"type": "string"}},
     "required": ["message"],
-    "additionalProperties": False,
-}
-PLAN = {
-    "type": "object",
-    "properties": {
-        "target": {"type": "string"},
-        "point": {
-            "oneOf": [
-                {"type": "null"},
-                {
-                    "type": "object",
-                    "properties": {
-                        "map": {"type": "integer"},
-                        **{axis: {"type": "number"} for axis in "xyz"},
-                    },
-                    "required": ["map", "x", "y", "z"],
-                    "additionalProperties": False,
-                },
-            ]
-        },
-        "actions": social_actions.ACTIONS,
-    },
-    "required": ["target", "point", "actions"],
     "additionalProperties": False,
 }
 RULES = (
@@ -53,13 +31,6 @@ TASKS = {
     "signed world coordinates exactly as map ID (x, y, z). Add a compass direction and "
     "distance from where you met when available. Never invent coordinates or landmarks. "
     "If you cannot help, return an empty message.",
-    "interpret": "Read the reply and identify the specific destination in target. Use the "
-    "name verbatim. A surrounding zone is only context. If map ID and signed world x, y, z "
-    "are given, copy all four numbers exactly to point. Otherwise point must be null. "
-    "For an absolute XYZ point prefer explore_for(target). It cannot take a heading. "
-    "If given a direction without XYZ, preserve it in a skill's heading argument. "
-    "A point cannot make an unseen person visible for approach_known_target. "
-    + social_actions.REFERENCE,
 }
 
 
@@ -74,7 +45,7 @@ def objectives(state, sources, leads=None):
         if not rows:
             rows = [
                 dict(
-                    kind="turn-in" if status.get("complete") else "objective",
+                    kind="turn-in" if ready_for_turn_in(state, quest) else "objective",
                     name=None,
                 )
             ]
@@ -95,7 +66,8 @@ def objectives(state, sources, leads=None):
                     entry=row.get("entry"),
                     subject=row["name"],
                     target=target,
-                    objective=text[:600],
+                    objective=text[:2048],
+                    details=(info.get("details") or "")[:4096],
                 ),
             )
 
@@ -121,24 +93,61 @@ def known(state, objective):
     )
 
 
-def places(memory, question, peer=None):
+def places(memory, question, peer=None, *, broader=False):
     """Only positions from this player's own client. No social records or spawn data."""
     if memory is None:
         return []
     kinds = ("npc", "creature", "hazard", "gameobject", "location")
-    _, rows = memory.search("world", question, kinds=kinds, automatic=True, limit=12)
+    _, rows = memory.search(
+        "world",
+        question,
+        kinds=kinds,
+        automatic=True,
+        limit=24,
+        include_partial=True,
+    )
     origin = None
     if peer:
         _, players = memory.search("social", kinds=("player",), limit=24)
         origin = next((p["data"] for p in players if p["data"].get("guid") == peer), None)
+    if broader:
+        # A service may be relevant even when no words in the question match its NPC's name.
+        # Keep alternatives on the peer's last known map close to the top.
+        providers = []
+        for offset in range(0, 240, 24):
+            total, page = memory.search("world", kinds=("npc",), limit=24, offset=offset)
+            for npc in page:
+                flags = npc["data"].get("npc_flags") or 0
+                if any(flags & flag for flag in ROLES):
+                    providers.append(npc)
+            if offset + len(page) >= total:
+                break
+        if origin and origin.get("position"):
+            providers.sort(
+                key=lambda row: (
+                    math.dist(xyz(origin["position"]), xyz(row["data"]["position"]))
+                    if row["data"].get("map_id") == origin.get("map_id")
+                    and row["data"].get("position")
+                    else math.inf
+                )
+            )
+        rows.extend(providers[:32])
     result = []
+    seen = set()
     for row in rows:
         data = row["data"]
+        if row["key"] in seen:
+            continue
+        seen.add(row["key"])
         p = data.get("position")
         if p and data.get("map_id") is not None and all(k in p for k in "xyz"):
             result.append(
                 dict(
                     name=row["name"],
+                    observed=row["kind"],
+                    services=[
+                        role for bit, role in ROLES.items() if (data.get("npc_flags") or 0) & bit
+                    ],
                     map=data["map_id"],
                     zone=data.get("zone"),
                     **{k: round(p[k], 2) for k in "xyz"},
@@ -157,7 +166,7 @@ def places(memory, question, peer=None):
     return result
 
 
-def parse_point(result, reply):
+def parse_point(result, reply, local_map=None):
     """Reject invented or unusable coordinates. Truth is tested by visiting the place."""
     name = result.get("target")
     if (
@@ -170,15 +179,26 @@ def parse_point(result, reply):
     point = result.get("point", result)
     if not isinstance(point, dict):
         return
-    coords = [point.get(k) for k in ("map", "x", "y", "z")]
-    if type(coords[0]) is not int or coords[0] < 0:
-        return
+    coords = [point.get(k) for k in "xyz"]
     if not all(type(n) in (int, float) and -20000 <= n <= 20000 for n in coords):
         return
-    numbers = [float(n) for n in re.findall(r"[+-]?\d+(?:\.\d+)?", reply)]
-    if not any(numbers[i : i + 4] == coords for i in range(len(numbers) - 3)):
+    # Preserve the signed triple verbatim. An omitted map refers to the
+    # question's location, never the recipient's later location.
+    map_id = point.get("map")
+    if map_id is None:
+        map_id = local_map
+        explicit = re.search(r"\bmap(?:\s*id)?[\s:=#]+(\d+)\b", reply, re.I)
+        if explicit and int(explicit[1]) != map_id:
+            return
+        expected = coords
+    else:
+        expected = [map_id, *coords]
+    if type(map_id) is not int or map_id < 0:
         return
-    return dict(target=name.strip(), map_id=coords[0], point=coords[1:])
+    numbers = [float(n) for n in re.findall(r"[+-]?\d+(?:\.\d+)?", reply)]
+    if not any(numbers[i : i + len(expected)] == expected for i in range(len(numbers))):
+        return
+    return dict(target=name.strip(), map_id=map_id, point=coords)
 
 
 def region(tips, key, now):

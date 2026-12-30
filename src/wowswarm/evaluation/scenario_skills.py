@@ -54,6 +54,11 @@ RECOVERY_SKILLS = {
 
 SCENARIO_SKILLS = {
     **{name: PROFESSION_SKILLS[name] for name in ("open_vendor", "buy", "open_trainer", "train")},
+    "discard": _spec(
+        "Permanently destroy exactly one carried stack by GUID and confirmed count. No proceeds.",
+        item={"type": "string", "required": True},
+        count=ID,
+    ),
     "sell": _spec(
         "Sell units of a carried item to a visible vendor.",
         target=TARGET,
@@ -151,6 +156,7 @@ SCENARIO_ACTIONS = (
     "list_vendor_stock",
     "buy_item",
     "sell_item",
+    "destroy_item",
     "buyback_item",
     "list_trainer",
     "train_spell",
@@ -231,6 +237,13 @@ class ScenarioSkills(ProfessionSkills):
         unit = targets[0]
         moved = await self._approach(ctx, unit)
         return int(unit["guid"], 16), moved
+
+    async def discard(self, ctx):
+        guid, count = ctx.inputs["item"], ctx.inputs["count"]
+        stack = next((i for i in ctx.snapshot()["inventory"] if i.get("guid") == guid), None)
+        if not stack or count != stack.get("count", 1) or not guid.startswith("0x"):
+            return SkillResult("needs_replan", "stack missing or changed")
+        return action_result(await ctx.action("destroy_item", int(guid, 16), count), "destroyed")
 
     async def sell(self, ctx):
         items = ctx.snapshot()["inventory"]
