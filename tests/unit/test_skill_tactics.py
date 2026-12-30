@@ -439,13 +439,13 @@ def test_planner_can_propose_latest_fight_from_real_library(tmp_path):
     state["quest_log"][1] = {}
     state["quests"][1] = dict(
         objective_text="Defeat two creatures.",
-        objectives=[dict(creature_id=mob["entry"], kill_count=2, server_count=1)]
+        objectives=[dict(creature_id=mob["entry"], kill_count=2, server_count=1)],
     )
 
     def effects(name):
         return baseline.library.describe(baseline.library.latest(name).ref).effects
 
     for _ in range(2):
-        asyncio.run(baseline.local_planner.prepare(state,{},lambda pairs:[1]*len(pairs),0))
+        asyncio.run(baseline.local_planner.prepare(state, {}, lambda pairs: [1] * len(pairs), 0))
     choice, _ = baseline.local_planner.choose(state, [], {}, effects)
     assert choice.skill == "fight" and choice.inputs == {"target": mob["guid"]}
